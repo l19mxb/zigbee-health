@@ -254,6 +254,12 @@ export class SecurityEngine {
       active24HourAlarmCount:alwaysAlarms.length,unacknowledged24HourAlarmCount:unacknowledged.length,keypadSiren,
       ...(includeBypassCandidates?{bypassCandidates:included.map(({id,name,status,trouble})=>({id,name,status,trouble}))}:{})};
   }
+  alarmMemoryResetBlock(area,readingTimeoutMin=this.readingTimeoutMin()){
+    if(area.mode!=='disarmed'||area.targetMode||area.entryAt!=null||area.exitAt!=null)return 'Disarm '+area.name+' before resetting alarm memory.';
+    const blocked=this.zones().filter(zone=>zone.enabled&&alwaysActive(zone)&&this.zoneInArea(zone,area.id))
+      .some(zone=>!this.zoneView(zone,area,'away',readingTimeoutMin).ready);
+    return blocked?'Restore active or troubled 24-hour zones in '+area.name+' before resetting alarm memory.':null;
+  }
   areaView(area,readingTimeoutMin=this.readingTimeoutMin(),{includeBypassCandidates=false}={}){
     const away=this.readiness(area,'away',readingTimeoutMin,{includeBypassCandidates}),home=this.readiness(area,'home',readingTimeoutMin),readiness=(area.targetMode||area.mode)==='home'?home:away,status=readiness.activeAlarmCount?'alarm':area.entryAt?'entry_delay':area.targetMode?'exit_delay':area.mode==='disarmed'?'disarmed':'armed';
     const zones=this.zones().filter(zone=>this.zoneInArea(zone,area.id)),awaitingIds=this.cycleAwaitingIds(area);
@@ -351,11 +357,9 @@ export class SecurityEngine {
       this.s.transaction(()=>{this.s.run('UPDATE security_incidents SET ack_at=?,ack_by=? WHERE area_id=? AND reset_at IS NULL AND ack_at IS NULL',this.now(),actor,areaId);this.#auditAcknowledgement(area,actor);});return this.areaView(area);
     }
     if(command==='reset'){
-      requireValue(area.mode==='disarmed'&&!area.targetMode,'Disarm this area before resetting alarm memory');
+      const resetBlock=this.alarmMemoryResetBlock(area);
+      requireValue(!resetBlock,resetBlock);
       requireValue(this.activeIncidents(areaId).every(incident=>incident.ackAt!==null),'Acknowledge every alarm in this area before resetting alarm memory');
-      const readingTimeoutMin=this.readingTimeoutMin();
-      const active=this.zones().filter(z=>this.zoneInArea(z,areaId)&&z.enabled).map(z=>this.zoneView(z,area,'away',readingTimeoutMin)).filter(z=>!z.ready);
-      requireValue(!active.length,'Restore or explicitly bypass active and unknown zones before resetting alarm memory');
       this.s.transaction(()=>{this.s.run('UPDATE security_incidents SET reset_at=? WHERE area_id=? AND reset_at IS NULL',this.now(),areaId);this._suppressArea(areaId,'Alarm memory reset',{keep24Hour:true});this.event('alarm_reset',area.name+' alarm memory reset',{areaId,actor});});return this.areaView(area);
     }
     return this._arm(area,command==='arm_home'?'home':'away',options.reason,actor);

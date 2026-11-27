@@ -84,10 +84,11 @@ test('kiosk reset preserves dual scope and shared PIN throttling without exposin
       const device='kiosk-device-'+index;
       f.security.command(area.id,'arm_away',{},'Fixture');
       f.security.ingest(device,{contact:false});f.security.command(area.id,'disarm',{},'Fixture');
-      f.security.ingest(device,{contact:true});
+      if(index!==0)f.security.ingest(device,{contact:true});
     }
     const action='reset_alarm_memory',pin='0471',status=f.kiosk.state();
     assert.deepEqual(status.areas.map(area=>[area.id,area.canResetAlarmMemory,area.resetAlarmMemoryBlock]),[[first,true,null],[second,true,null]]);
+    assert.equal(status.areas[0].zoneIssues[0].status,'active');
     const before=f.s.all('SELECT * FROM security_incidents ORDER BY id');
     for(const areaIds of [[first,second],[first,third]])assert.throws(()=>f.kiosk.command({action,pin,areaIds}),error=>error.statusCode===403&&/does not permit/.test(error.message));
     assert.deepEqual(f.s.all('SELECT * FROM security_incidents ORDER BY id'),before);

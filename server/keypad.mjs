@@ -19,13 +19,6 @@ function requestedBypassZones(body){
   return [...ids].sort();
 }
 
-function alarmMemoryBlock(area,zoneIssues){
-  if(!area.activeAlarmCount)return null;
-  if(area.mode!=='disarmed'||area.targetMode||area.entryAt!=null||area.exitAt!=null)return 'Disarm '+area.name+' before resetting alarm memory.';
-  if(zoneIssues.length)return 'Restore open or troubled zones in '+area.name+' before resetting alarm memory.';
-  return null;
-}
-
 export class KeypadError extends Error{
   constructor(message,statusCode=400,retryAfter=0){super(message);this.statusCode=statusCode;this.retryAfter=retryAfter;}
 }
@@ -66,7 +59,7 @@ export class Keypad{
       const raw=view.bypassed?this.security.zoneView({...zone,bypassAt:null,bypassUntil:null},{...area,cycleBypass:null},'away',readingTimeoutMin):view;
       return [{id:zone.id,name:zone.name,status:raw.status,trouble:view.trouble,bypassed:view.bypassed,manualBypassed:view.manualBypassed,cycleBypassed:view.cycleBypassed,homeExcluded:(area.targetMode||area.mode)==='home'&&zone.homeBypass}];
     });
-    const view=this.security.areaView(area,readingTimeoutMin,{includeBypassCandidates}),resetAlarmMemoryBlock=alarmMemoryBlock(view,zoneIssues);
+    const view=this.security.areaView(area,readingTimeoutMin,{includeBypassCandidates}),resetAlarmMemoryBlock=view.activeAlarmCount?this.security.alarmMemoryResetBlock(area,readingTimeoutMin):null;
     return {...view,zoneIssues,zoneTroubleCount:zoneIssues.filter(zone=>zone.status==='trouble'||zone.status==='unknown').length,
       canResetAlarmMemory:view.activeAlarmCount>0&&resetAlarmMemoryBlock===null,resetAlarmMemoryBlock};
   }

@@ -93,7 +93,7 @@ test('a read-only wall session may disarm with an enabled authorized control use
   }finally{f.close();}
 });
 
-test('keypad reset uses the PIN owner and atomically acknowledges only restored, disarmed selected alarm memory',()=>{
+test('keypad reset clears disarmed selected memory while open ordinary zones remain visible and protected',()=>{
   const f=fixture();try{
     const areaIds=[f.one.id,f.two.id],body={action:'reset_alarm_memory',areaIds,pin:'0471'};
     const blocked=pattern=>error=>error.statusCode===409&&pattern.test(error.message);
@@ -103,24 +103,21 @@ test('keypad reset uses the PIN owner and atomically acknowledges only restored,
     assert.throws(()=>f.keypad.command(f.wall,body),blocked(/Disarm House/));
     for(const id of areaIds)f.security.command(id,'disarm',{},'Fixture');
     f.security.ingest('one',{contact:true});
-    f.security.bypassZone(f.zones[1].id,{durationMin:null,reason:'Synthetic maintenance'},'Fixture');
     const state=f.keypad.state(f.wall).areas;
     assert.equal(state[0].canResetAlarmMemory,true);assert.equal(state[0].resetAlarmMemoryBlock,null);
-    assert.equal(state[1].canResetAlarmMemory,false);assert.match(state[1].resetAlarmMemoryBlock,/Restore open or troubled zones in Garage/);
-    const before=snapshot();
-    assert.throws(()=>f.keypad.command(f.wall,body),blocked(/Restore open or troubled zones in Garage/));
-    assert.deepEqual(snapshot(),before);
-    f.normal();f.s.saveDevice({...f.s.device('two'),availability:'offline'});
-    const offlineBefore=snapshot();
-    assert.throws(()=>f.keypad.command(f.wall,body),blocked(/Restore open or troubled zones in Garage/));
-    assert.deepEqual(snapshot(),offlineBefore);
-    f.s.saveDevice({...f.s.device('two'),availability:'online'});f.normal();
+    assert.equal(state[1].canResetAlarmMemory,true);assert.equal(state[1].resetAlarmMemoryBlock,null);
+    assert.equal(state[1].zoneIssues[0].status,'active');
+    const zonesBefore=f.s.all('SELECT * FROM security_zones ORDER BY id');
     f.security.command(f.one.id,'acknowledge',{},'Prior operator');
     assert.throws(()=>f.keypad.command(f.wall,{action:body.action,all:true,pin:body.pin}),/Select the areas/);
     const result=f.keypad.command(f.wall,body);
     assert.equal(result.ok,true);assert.equal(result.action,body.action);assert.deepEqual(result.areaIds,areaIds);
     assert.ok(result.areas.every(area=>area.activeAlarmCount===0&&area.status==='disarmed'&&!area.canResetAlarmMemory&&area.resetAlarmMemoryBlock===null));
+    assert.deepEqual(f.s.all('SELECT * FROM security_zones ORDER BY id'),zonesBefore);
+    assert.equal(f.security.zoneState(f.security.zone(f.zones[1].id)).active,true);
+    assert.throws(()=>f.security.command(f.two.id,'arm_away',{},'Fixture'),/not ready/);
     const incidents=f.security.state().incidents;
+    assert.equal(incidents.find(incident=>incident.areaId===f.two.id).restoredAt,null);
     assert.equal(incidents.length,2);assert.ok(incidents.every(incident=>incident.ackAt&&incident.resetAt));
     assert.equal(incidents.find(incident=>incident.areaId===f.one.id).ackBy,'Prior operator');
     assert.equal(incidents.find(incident=>incident.areaId===f.two.id).ackBy,f.operator.username);
@@ -130,6 +127,43 @@ test('keypad reset uses the PIN owner and atomically acknowledges only restored,
     const after=snapshot();
     assert.throws(()=>f.keypad.command(f.wall,body),blocked(/No alarm memory to reset/));
     assert.deepEqual(snapshot(),after);
+  }finally{f.close();}
+});
+
+test('disarmed reset keeps ordinary unknown and offline conditions without bypassing or claiming restoration',()=>{
+  for(const condition of ['unknown','offline']){
+    const f=fixture();try{
+      f.pin();f.arm();f.security.ingest('one',{contact:false});
+      f.security.command(f.one.id,'disarm',{},'Fixture');
+      if(condition==='unknown')f.security.readings.delete('one');
+      else f.s.saveDevice({...f.s.device('one'),availability:'offline'});
+      const before=f.s.all('SELECT * FROM security_zones ORDER BY id');
+      assert.equal(f.keypad.state(f.wall).areas[0].canResetAlarmMemory,true);
+      const result=f.keypad.command(f.wall,{action:'reset_alarm_memory',areaIds:[f.one.id],pin:'0471'});
+      assert.equal(result.areas[0].activeAlarmCount,0);
+      assert.equal(result.areas[0].zoneIssues.length,1);
+      assert.deepEqual(f.s.all('SELECT * FROM security_zones ORDER BY id'),before);
+      assert.equal(f.security.state().incidents[0].restoredAt,null);
+      assert.throws(()=>f.security.command(f.one.id,'arm_away',{},'Fixture'),/not ready/);
+    }finally{f.close();}
+  }
+});
+
+test('reset still blocks active or unknown 24-hour protection and leaves memory and acknowledgement intact',()=>{
+  const f=fixture();try{
+    f.pin();f.security.saveZone({id:f.zones[0].id,type:'24hour'},'Fixture');f.normal();
+    f.security.ingest('one',{contact:false});
+    const body={action:'reset_alarm_memory',areaIds:[f.one.id],pin:'0471'};
+    const before=f.s.all('SELECT * FROM security_incidents ORDER BY id');
+    assert.equal(f.keypad.state(f.wall).areas[0].canResetAlarmMemory,false);
+    assert.throws(()=>f.keypad.command(f.wall,body),/Restore active or troubled 24-hour/);
+    assert.deepEqual(f.s.all('SELECT * FROM security_incidents ORDER BY id'),before);
+    f.security.readings.delete('one');
+    assert.equal(f.keypad.state(f.wall).areas[0].canResetAlarmMemory,false);
+    assert.throws(()=>f.keypad.command(f.wall,body),/24-hour/);
+    assert.deepEqual(f.s.all('SELECT * FROM security_incidents ORDER BY id'),before);
+    f.normal();
+    assert.equal(f.keypad.command(f.wall,body).areas[0].activeAlarmCount,0);
   }finally{f.close();}
 });
 

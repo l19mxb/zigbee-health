@@ -229,7 +229,7 @@ function AreaPanel({area,zones,incidents,now,control,manage,removeAllowed,onComm
       <p className="security-zone-count"><strong>{plural(armingCount,alwaysActiveCount?'arming zone':'zone')}</strong>{armingCount||!alwaysActiveCount?<><span>·</span>{area.ready?'All ready':armingReady+' ready'}</>:null}{alwaysActiveCount>0?<><span>·</span>{plural(alwaysActiveCount,'24-hour zone')}</>:null}</p>
       <p className="security-delays">Entry delay {area.entryDelaySec}s · Exit delay {area.exitDelaySec}s{area.bypassedCount?' · '+plural(area.bypassedCount,'bypass'):''}</p>
       {area.cycleBypassCount>0?<div className="notice warning" style={{overflowWrap:'anywhere'}}><strong>{area.cycleBypassCount} cycle {area.cycleBypassCount===1?'bypass':'bypasses'} until disarm</strong><p>{(area.cycleBypasses||[]).map(zone=>zone.name).join(', ')}</p></div>:null}
-      {memory&&control?<div className="security-memory-actions"><button onClick={()=>onCommand('acknowledge',area)}>Acknowledge alarms</button><button disabled={area.mode!=='disarmed'||!incidents.every(incident=>incident.ackAt)||!zones.every(zone=>zone.ready)} onClick={()=>onCommand('reset',area)}>Reset memory</button></div>:null}
+      {memory&&control?<div className="security-memory-actions"><button onClick={()=>onCommand('acknowledge',area)}>Acknowledge alarms</button><button disabled={area.mode!=='disarmed'||!!area.targetMode||area.entryAt!=null||area.exitAt!=null||!incidents.every(incident=>incident.ackAt)||!zones.filter(zone=>zone.type==='24hour').every(zone=>zone.ready)} onClick={()=>onCommand('reset',area)}>Reset memory</button></div>:null}
     </div><div className="security-zone-preview"><h3>Zone status</h3><div className="security-zone-list">{zones.length?zones.slice(0,4).map(zone=><div key={zone.id}><span>{zone.name}</span><span className={'security-zone-state '+zoneTone(zone)} title={zone.trouble||undefined}>{zoneLabel(zone)}</span></div>):<p className="security-no-zones">No zones assigned.</p>}<button onClick={onZones}>View all zones<Icon name="chevron" size={14}/></button></div></div></div>
   </section>;
 }
@@ -237,7 +237,7 @@ function AreaPanel({area,zones,incidents,now,control,manage,removeAllowed,onComm
 function SecurityAlarmStack({state,areas,control,onCommand,onAcknowledgeAll,acknowledgeError}){
   const incidents=state.incidents.filter(incident=>incident.resetAt===null||incident.resetAt===undefined);
   const unacknowledged=incidents.some(incident=>incident.ackAt==null&&areas.has(incident.areaId));
-  const canResetArea=id=>areas.get(id)?.mode==='disarmed'&&incidents.filter(incident=>incident.areaId===id).every(incident=>incident.ackAt)&&zonesForArea(state.zones,id).every(zone=>zone.ready);
+  const canResetArea=id=>{const area=areas.get(id);return area?.mode==='disarmed'&&!area.targetMode&&area.entryAt==null&&area.exitAt==null&&incidents.filter(incident=>incident.areaId===id).every(incident=>incident.ackAt)&&zonesForArea(state.zones,id).filter(zone=>zone.type==='24hour').every(zone=>zone.ready);};
   const table=useTable(incidents.map(incident=>({...incident,name:incident.zoneName||incident.deviceName||'Zone',areaName:incident.areaName||areas.get(incident.areaId)?.name||'Removed area',networkLabel:[incident.areaName,incident.zoneName,incident.deviceName,incident.description].join(' '),alarmState:incident.ackAt?'Acknowledged':'Unacknowledged'})),'raisedAt');
   return <section className="security-section security-alarm-stack" aria-label="Security alarm stack">
     <PanelHeading title="Security alarm stack" count={incidents.length||undefined}>

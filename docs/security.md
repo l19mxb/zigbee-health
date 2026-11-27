@@ -320,7 +320,9 @@ An explicit selection containing an unassigned area is rejected as a whole.
 The all-areas command means all areas permitted to that PIN owner.
 
 **Reset** lights red when a selected area has alarm memory. Disarm the area and
-restore its zones, then enter a PIN assigned to that area and press **Reset**.
+enter a PIN assigned to that area and press **Reset**. Open or troubled ordinary
+zones remain visible and still block normal arming; they do not block clearing
+disarmed alarm memory. Active or troubled 24-hour zones must be restored first.
 The keypad acknowledges its outstanding alarms and clears its alarm memory.
 The button is grey when no selected area needs a reset.
 

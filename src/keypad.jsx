@@ -199,7 +199,7 @@ export default function Keypad({onSecurity,initialBypass,kiosk=false,requestApi=
   const blockedReset=resetAreas.find(area=>area.canResetAlarmMemory!==true);
   const mayReset=mayDisarm&&resetRequired&&!blockedReset;
   const resetHint=blockedReset
-    ?blockedReset.resetAlarmMemoryBlock||'Restore the zones and disarm before resetting.'
+    ?blockedReset.resetAlarmMemoryBlock||'Disarm and restore any active 24-hour zones before resetting.'
     :resetRequired&&pin.length!==4?'Enter your PIN to reset alarm memory.':'';
   const selectionHint=!selected.length?'Select an area.':
     !zone&&!resetRequired&&selected.some(area=>editable(area)&&area.enabled&&area.includedCount===0)

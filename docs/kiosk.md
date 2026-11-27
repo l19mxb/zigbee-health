@@ -30,7 +30,9 @@ the kiosk and that PIN owner. **Disarm all permitted** covers the intersection
 of those two sets; it does not control hidden or unassigned areas. PIN failures
 use the same persistent retry limit as the signed-in keypad.
 **Reset** lights red when a selected area has alarm memory. Disarm the area and
-restore its zones before resetting it. The button is grey when no selected
+enter an authorized PIN before resetting it. Open or troubled ordinary zones
+remain visible and still block normal arming. Restore active or troubled 24-hour
+zones before resetting memory. The button is grey when no selected
 area needs a reset.
 
 ## Setup
