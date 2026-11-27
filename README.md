@@ -28,6 +28,8 @@ to a broker.
   entry/exit delays, bypasses, latched alarm memory and weekly schedules.
 - Floor plans with live Zigbee device markers, Health and Security layers,
   Alarm Dash layout import, and a map-only tablet view.
+- BMS room monitoring with temperature and humidity limits, live lux readings,
+  individual sensor values and out-of-range status.
 - Responsive tablet keypad with area LEDs, not-ready zone browsing, code-free
   Away arming and personal four-digit PIN disarming.
 - **Force Arm** on the keypad bypasses currently open zones for the Away
@@ -74,6 +76,32 @@ Use **Health** to locate devices reporting offline, low battery or poor link
 quality. Use **Security** to see configured zone states and alarm details. The
 available layers follow your account permissions. **Map only** provides a
 larger view for a tablet or wall display.
+
+## BMS room monitoring
+
+Open **BMS** to see temperature, relative humidity and light levels by room.
+Rooms come from Floor Plan device assignments, plus the room names saved in
+Device management for devices without a floor-plan room assignment. No drawing
+is required. Rooms with the same name on different floors remain separate.
+Environment sensors without a room remain visible under **Sensors without a
+room**. Device managers can choose **Assign room** to save a device room here.
+
+Choose **Edit limits** to set low and high temperature (°C) and humidity (% RH)
+limits for each room. Limits start unset; a blank limit is off. Either limit
+can be used alone. A reading equal to a limit is within range. Limits persist
+in the application database and are included in normal backups. They affect
+the BMS status display; they do not send notifications or operate equipment.
+
+Multiple sensors show a minimum–maximum range, and any fresh sensor reading
+outside the limits marks that measurement. Expand **Sensor readings** for
+individual values, network names and report times. Lux is shown when reported
+by a sensor; legacy `illuminance_lux` takes priority over `illuminance`.
+Offline, retained-only, expired or previous-connection readings are unavailable.
+Temperature, humidity and light can have different reporting times. BMS refreshes
+every five seconds and hides readings if its connection to the app is lost.
+
+Viewing BMS requires **Health monitor** access. Editing limits also requires
+**Thresholds & retention**. Room assignments retain their existing permissions.
 
 ## Local use
 
@@ -165,7 +193,7 @@ The user list and account page show the enabled features and their count.
 | Apply / cancel shunts | Apply and cancel shunts; also enables Health monitor |
 | Device records & settings | Device lifecycle, record links, rooms and overrides |
 | Brokers & live topic log | Broker configuration and the live topic log |
-| Thresholds & retention | Global health thresholds and retention settings |
+| Thresholds & retention | Global health thresholds, BMS room limits and retention settings |
 | Email settings | Shared SMTP configuration and delivery history |
 | App address & global push | Shared HTTPS address and global push settings |
 | View security areas & alarms | Area status, zones, security alarm memory and activity |

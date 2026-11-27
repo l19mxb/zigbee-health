@@ -3,10 +3,10 @@ export function pulseSecurityDemo(engine,security){
   if(!engine.demo||!security.demo)throw Error('Security demonstration data requires simulation');
   const byName=new Map(engine.s.devices().map(device=>[device.name,device]));
   for(const [name,payload] of [
-    ['Front door contact',{contact:true}],['Living room motion',{occupancy:false}],
-    ['Back door contact',{contact:true}],['Kitchen motion',{contact:true,occupancy:false}],
-    ['Study sensor',{contact:true}],['Bedroom 1',{occupancy:false}],
-    ['Garage sensor',{contact:true}],['Landing 1',{contact:true}],
+    ['Front door contact',{contact:true}],['Living room motion',{occupancy:false,temperature:22.3,humidity:48,illuminance:245}],
+    ['Back door contact',{contact:true}],['Kitchen motion',{contact:true,occupancy:false,temperature:23.7,humidity:56,illuminance:410}],
+    ['Study sensor',{contact:true,temperature:21.1,humidity:45}],['Bedroom 1',{occupancy:false}],
+    ['Garage sensor',{contact:true,temperature:28.4,humidity:64,illuminance:32}],['Landing 1',{contact:true}],
   ]){
     const device=byName.get(name);if(device)security.ingest(device.id,payload,{retain:false,at:engine.now()});
   }
