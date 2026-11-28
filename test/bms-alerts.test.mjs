@@ -50,11 +50,12 @@ test('65 is a warning, exactly 70 remains a warning, above 70 is an alert, with 
 test('one room uses the highest fresh reading and one incident; escalation sends once and retains incident identity',async()=>{
   const f=fixture();try{
     f.enable();f.report(0,66);f.report(1,68);f.tick();f.tick(120000);await f.deliver();
-    const original=f.incidents()[0];assert.equal(f.incidents().length,1);assert.equal(f.messages.length,1);assert.match(f.messages[0].subject,/Humidity warning/);assert.match(f.messages[0].text,/Study: humidity 68/);
+    const original=f.incidents()[0],bindings=f.s.get('bmsHumidityRuntime');assert.equal(f.incidents().length,1);assert.equal(f.messages.length,1);assert.match(f.messages[0].subject,/Humidity warning/);assert.match(f.messages[0].text,/Study: humidity 68/);
     for(let i=0;i<10;i++){f.tick(5000);await f.deliver();}assert.equal(f.messages.length,1);
     f.e.acknowledge([original.id],'Fixture operator');f.report(1,75);f.tick();f.tick(119999);assert.equal(f.incidents()[0].priority,'warning');
     f.tick(1);await f.deliver();const escalated=f.incidents()[0];
     assert.equal(escalated.id,original.id);assert.equal(escalated.priority,'critical');assert.equal(escalated.rearm,1);assert.equal(escalated.ack_at,null);
+    assert.deepEqual(f.s.get('bmsHumidityRuntime'),bindings);
     assert.equal(f.messages.length,2);assert.match(f.messages[1].subject,/Humidity alert/);
     f.tick(10000);await f.deliver();assert.equal(f.messages.length,2);
     f.report(1,68);f.tick();f.tick(60000);await f.deliver();assert.equal(f.incidents()[0].priority,'warning');assert.equal(f.messages.length,2);
