@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import {DeviceLifecycle} from './lifecycle.mjs';
 import {defaults} from './store.mjs';
+import {isBmsHumidity} from './bms-alerts.mjs';
 
 const HOUR=3600000,DAY=24*HOUR;
 export const labels={offline:'Offline',stale:'Stale reading',battery:'Low battery',signal:'Weak signal',flapping:'Repeated dropouts',missing:'Missing from inventory',broker:'Broker unavailable',bridge:'Bridge unavailable',subscription:'Topic subscription rejected'};
+export const issueLabel=category=>isBmsHumidity(category)?'Room humidity':labels[category];
+export const incidentLabel=incident=>isBmsHumidity(incident.category)?(incident.priority==='critical'?'Humidity alert':'Humidity warning'):issueLabel(incident.category);
 export const uid=()=>crypto.randomUUID();
 export const deviceId=(network,ieee)=>network+':'+ieee.toLowerCase();
 const numeric=(v,min,max)=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max?v:null;
@@ -70,7 +73,7 @@ export class Engine extends DeviceLifecycle {
     this.s.transaction(()=>{
     if(!same)this.s.run('INSERT INTO conditions VALUES(?,?,?,?,?) ON CONFLICT(scope,category) DO UPDATE SET since=excluded.since,recover_since=excluded.recover_since,last_known=excluded.last_known',scope,category,since,recovery,value?1:0);
     if(value&&!active&&now-since>=thresholds.faultDelaySec*1000){const id=uid();this.s.run('INSERT INTO incidents(id,device_id,network_id,category,priority,opened_at,description) VALUES(?,?,?,?,?,?,?)',id,deviceId,networkId,category,priority,now,description);this.s.event('alarm_raised',description,{networkId,deviceId,incidentId:id,at:now});}
-    if(!value&&active&&now-recovery>=thresholds.recoveryDelaySec*1000){this.s.run('UPDATE incidents SET restored_at=? WHERE id=?',now,active.id);this.s.event('alarm_restored',labels[category]+' restored',{networkId,deviceId,incidentId:active.id,at:now});}
+    if(!value&&active&&now-recovery>=thresholds.recoveryDelaySec*1000){this.s.run('UPDATE incidents SET restored_at=? WHERE id=?',now,active.id);this.s.event('alarm_restored',issueLabel(category)+' restored',{networkId,deviceId,incidentId:active.id,at:now});}
     });
   }
   shunts(){return this.s.all('SELECT * FROM shunts WHERE cancelled_at IS NULL AND expired_at IS NULL AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC',this.now());}
@@ -78,7 +81,7 @@ export class Engine extends DeviceLifecycle {
   deviceState(d,n,incidents){
     const source=this.sourceStatus(n),hasLive=!!d.lastLiveAt&&d.lastLiveAt>=(n.connectedAt||0);
     const active=incidents.filter(i=>i.device_id===d.id&&!i.restored_at),pending=this.s.all('SELECT category FROM conditions WHERE scope=? AND last_known=1',d.id).filter(c=>!active.some(i=>i.category===c.category));
-    const issues=[...active.map(i=>({category:i.category,label:labels[i.category],priority:i.priority,shunted:this.isShunted(i)})),...pending.map(c=>({category:c.category,label:labels[c.category]+' · Pending',priority:c.category==='offline'?'critical':'warning',pending:true,shunted:this.isShunted({device_id:d.id,network_id:d.networkId,category:c.category})}))];
+    const issues=[...active.map(i=>({category:i.category,label:issueLabel(i.category),priority:i.priority,shunted:this.isShunted(i)})),...pending.map(c=>({category:c.category,label:issueLabel(c.category)+' · Pending',priority:c.category==='offline'?'critical':'warning',pending:true,shunted:this.isShunted({device_id:d.id,network_id:d.networkId,category:c.category})}))];
     const status=d.retiredAt?'retired':d.disabled?'excluded':source!=='online'?'unknown':d.availability==='offline'?'offline':!hasLive?'unknown':issues.some(i=>i.category==='stale')?'stale':issues.length?'issues':'healthy';
     return {...d,status,issues,networkLabel:n.label,sourceStatus:source,hasLive};
   }
@@ -111,6 +114,7 @@ export class Engine extends DeviceLifecycle {
         this.condition({...base,category:'flapping',value:count>=dt.dropoutCount,description:d.name+': '+count+' offline episodes in '+dt.dropoutWindowHours+' hours'});
       }
     }
+    this.bms?.tick();
     this.queueNotifications();
     if(now-this.lastPrune>HOUR){this.prune();this.lastPrune=now;}
   }
@@ -145,7 +149,7 @@ export class Engine extends DeviceLifecycle {
   shunt({scopeType,scopeId,category=null,durationMin=null,reason},actor){
     if(!['device','network'].includes(scopeType)||!(scopeType==='device'?this.s.device(scopeId):this.s.network(scopeId)))throw Error('Select a valid shunt target');
     if(scopeType==='device'&&this.s.device(scopeId).retiredAt)throw Error('Retired devices cannot be shunted');
-    if(category&&!Object.hasOwn(labels,category))throw Error('Invalid issue category');
+    if(category&&!Object.hasOwn(labels,category)&&!isBmsHumidity(category))throw Error('Invalid issue category');
     if(typeof reason!=='string'||!reason.trim()||reason.length>300)throw Error('A shunt reason is required');
     if(durationMin!==null&&(!Number.isInteger(durationMin)||durationMin<1||durationMin>525600))throw Error('Invalid shunt duration');
     const sh={id:uid(),scope_type:scopeType,scope_id:scopeId,category,created_at:this.now(),expires_at:durationMin===null?null:this.now()+durationMin*60000,reason:reason.trim(),actor};
@@ -157,8 +161,8 @@ export class Engine extends DeviceLifecycle {
   queueNotifications(){
     const mail=this.s.get('email');if(!mail?.enabled||this.demo)return;
     for(const i of this.s.all('SELECT * FROM incidents WHERE processed_at IS NULL')){
-      const source=this.s.network(i.network_id);if(!source?.enabled)continue;
-      const eligible=!i.ack_at&&!this.isShunted(i)&&(!i.device_id||!this.s.device(i.device_id)?.retiredAt&&!this.s.device(i.device_id)?.disabled&&this.sourceStatus(source)==='online')&&!(i.category==='bridge'&&!source.connected);
+      const source=this.s.network(i.network_id),humidity=isBmsHumidity(i.category);if(humidity?!this.bms?.canNotify(i):!source?.enabled)continue;
+      const eligible=!i.ack_at&&!this.isShunted(i)&&(humidity||!i.device_id||!this.s.device(i.device_id)?.retiredAt&&!this.s.device(i.device_id)?.disabled&&this.sourceStatus(source)==='online')&&!(i.category==='bridge'&&!source.connected);
       const c=this.s.one('SELECT * FROM conditions WHERE scope=? AND category=?',i.device_id||'network:'+i.network_id,i.category);
       if(!i.restored_at&&eligible&&c?.last_known===1)this.s.run("INSERT OR IGNORE INTO outbox VALUES(?,?,?,?,?,'queued',NULL,NULL)",uid(),i.id,'alarm',i.rearm,this.now());
       if(!i.resolution&&i.restored_at&&mail.recovery&&this.s.one("SELECT id FROM outbox WHERE incident_id=? AND kind='alarm' AND status='accepted'",i.id))this.s.run("INSERT OR IGNORE INTO outbox VALUES(?,?,?,?,?,'queued',NULL,NULL)",uid(),i.id,'recovery',i.rearm,this.now());
@@ -167,11 +171,11 @@ export class Engine extends DeviceLifecycle {
   async deliver(send){
     if(this.delivering||this.demo||!this.s.get('email')?.enabled)return;this.delivering=true;
     try{for(const job of this.s.all("SELECT * FROM outbox WHERE status='queued' ORDER BY created_at LIMIT 10")){
-      const i=this.s.one('SELECT * FROM incidents WHERE id=?',job.incident_id),n=i&&this.s.network(i.network_id);
-      const eligible=i&&!i.resolution&&n?.enabled&&!this.isShunted(i)&&(!i.device_id||!this.s.device(i.device_id)?.retiredAt&&!this.s.device(i.device_id)?.disabled)&&(job.kind==='recovery'?!!i.restored_at:!i.restored_at&&!i.ack_at&&i.rearm===job.rearm&&(!i.device_id||this.sourceStatus(n)==='online')&&!(i.category==='bridge'&&!n.connected)&&this.s.one('SELECT last_known FROM conditions WHERE scope=? AND category=?',i.device_id||'network:'+i.network_id,i.category)?.last_known===1);
+      const i=this.s.one('SELECT * FROM incidents WHERE id=?',job.incident_id),n=i&&this.s.network(i.network_id),humidity=isBmsHumidity(i?.category);
+      const eligible=i&&!i.resolution&&(humidity?this.bms?.canNotify(i):n?.enabled)&&!this.isShunted(i)&&(!i.device_id||!this.s.device(i.device_id)?.retiredAt&&!this.s.device(i.device_id)?.disabled)&&(job.kind==='recovery'?!!i.restored_at:!i.restored_at&&!i.ack_at&&i.rearm===job.rearm&&(humidity||!i.device_id||this.sourceStatus(n)==='online')&&!(i.category==='bridge'&&!n.connected)&&this.s.one('SELECT last_known FROM conditions WHERE scope=? AND category=?',i.device_id||'network:'+i.network_id,i.category)?.last_known===1);
       if(!eligible){this.s.run("UPDATE outbox SET status='suppressed',finished_at=? WHERE id=?",this.now(),job.id);continue;}
       this.s.run("UPDATE outbox SET status='delivering' WHERE id=?",job.id);
-      try{await send({subject:'[Zigbee Health] '+(job.kind==='recovery'?'Restored: ':'')+labels[i.category],text:i.description+'\nNetwork: '+n.label+'\nRaised: '+new Date(i.opened_at).toISOString()+'\nIncident: '+i.id});this.s.run("UPDATE outbox SET status='accepted',finished_at=? WHERE id=?",this.now(),job.id);}
+      try{await send({subject:'[Zigbee Health] '+(job.kind==='recovery'?'Restored: ':'')+incidentLabel(i),text:i.description+'\nNetwork: '+n.label+'\nRaised: '+new Date(i.opened_at).toISOString()+'\nIncident: '+i.id});this.s.run("UPDATE outbox SET status='accepted',finished_at=? WHERE id=?",this.now(),job.id);}
       catch{this.s.run("UPDATE outbox SET status='uncertain',error='Email delivery was not confirmed. No automatic retry.',finished_at=? WHERE id=?",this.now(),job.id);}
     }}finally{this.delivering=false;}
   }
@@ -190,8 +194,8 @@ export class Engine extends DeviceLifecycle {
     const netMap=new Map(networks.map(n=>[n.id,n]));
     const devices=this.s.devices().map(d=>this.deviceState(d,netMap.get(d.networkId),incidents));
     const map=new Map(devices.map(d=>[d.id,d]));
-    const alarms=incidents.map(i=>({...i,deviceName:map.get(i.device_id)?.name||netMap.get(i.network_id)?.label||'Network',networkLabel:netMap.get(i.network_id)?.label,issue:labels[i.category],shunted:this.isShunted(i),monitoringSuspended:!!i.device_id&&(map.get(i.device_id)?.disabled||this.sourceStatus(netMap.get(i.network_id))!=='online')}));
-    return {at:this.now(),demo:this.demo,timezone:this.timezone,links:this.s.all('SELECT * FROM device_links ORDER BY created_at'),networks:networks.map(({password,...n})=>({...n,passwordSet:!!password,status:this.sourceStatus(n)})),devices,alarms,shunts:this.shunts(),thresholds:this.thresholds(),events:this.s.all('SELECT * FROM events ORDER BY at DESC,id DESC LIMIT 200'),email:{...this.s.get('email'),password:undefined,passwordSet:!!this.s.get('email')?.password},deliveries:this.s.all('SELECT * FROM outbox ORDER BY created_at DESC LIMIT 50'),storage:{bytes:this.s.one('PRAGMA page_count').page_count*this.s.one('PRAGMA page_size').page_size,createdAt:this.s.get('createdAt'),lastPruneAt:this.s.get('lastPruneAt'),retentionDays:this.thresholds().retentionDays,oldestSampleAt:this.s.one('SELECT min(bucket) AS at FROM samples').at,lastBackupAt:this.s.get('lastBackupAt')}};
+    const alarms=incidents.map(i=>({...i,deviceName:(isBmsHumidity(i.category)?this.bms?.alerts.live.get(i.category)?.room:null)||map.get(i.device_id)?.name||netMap.get(i.network_id)?.label||'Network',networkLabel:netMap.get(i.network_id)?.label,issue:isBmsHumidity(i.category)?(i.priority==='critical'?'Humidity alert':'Humidity warning'):issueLabel(i.category),shunted:this.isShunted(i),monitoringSuspended:isBmsHumidity(i.category)?!this.bms?.canNotify(i):!!i.device_id&&(map.get(i.device_id)?.disabled||this.sourceStatus(netMap.get(i.network_id))!=='online')}));
+    return {at:this.now(),demo:this.demo,timezone:this.timezone,links:this.s.all('SELECT * FROM device_links ORDER BY created_at'),networks:networks.map(({password,...n})=>({...n,passwordSet:!!password,status:this.sourceStatus(n)})),devices,alarms,shunts:this.shunts(),thresholds:this.thresholds(),events:this.s.all('SELECT * FROM events ORDER BY at DESC,id DESC LIMIT 200'),email:{...this.s.get('email'),password:undefined,passwordSet:!!this.s.get('email')?.password},deliveries:this.s.all('SELECT o.*,i.description AS summary FROM outbox o LEFT JOIN incidents i ON i.id=o.incident_id ORDER BY o.created_at DESC LIMIT 50'),storage:{bytes:this.s.one('PRAGMA page_count').page_count*this.s.one('PRAGMA page_size').page_size,createdAt:this.s.get('createdAt'),lastPruneAt:this.s.get('lastPruneAt'),retentionDays:this.thresholds().retentionDays,oldestSampleAt:this.s.one('SELECT min(bucket) AS at FROM samples').at,lastBackupAt:this.s.get('lastBackupAt')}};
   }
   report(id,days=7){
     const d=this.s.device(id);if(!d)throw Error('Device not found');if(![1,7,30,90].includes(days))throw Error('Invalid report range');

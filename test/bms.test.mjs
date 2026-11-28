@@ -148,9 +148,12 @@ test('BMS HTTP requires health visibility and threshold permission, rejects cros
       assert.equal(read.status, permissions.includes('viewHealth') ? 200 : 403);
       if (read.status === 200) assert.equal(read.body.canEdit, username === 'editor');
       assert.equal((await request('bms/thresholds', f.limits(), cookie)).status, username === 'editor' ? 200 : 403);
+      const humidity={revision:f.bms.configuration().revision,enabled:false,warning:65,alert:70};
+      assert.equal((await request('bms/humidity-policy',humidity,cookie)).status,username==='editor'?200:403);
     }
     assert.equal((await request('bms/thresholds', f.limits(1), admin, {'Sec-Fetch-Site': 'cross-site'})).status, 403);
     assert.equal((await request('bms/thresholds', f.limits(), admin)).status, 409);
-    assert.equal((await request('bms/thresholds', f.limits(1), admin)).status, 200);
+    assert.equal((await request('bms/thresholds', f.limits(f.bms.configuration().revision), admin)).status, 200);
+    assert.equal((await request('bms/humidity-policy',{revision:f.bms.configuration().revision,enabled:true,warning:65,alert:70},admin,{'Sec-Fetch-Site':'cross-site'})).status,403);
   } finally {server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); f.store.close();}
 });

@@ -1,6 +1,7 @@
+import {isBmsHumidity} from './bms-alerts.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {generateVAPIDKeys,sendNotification} from 'web-push';
-import {labels} from './engine.mjs';
+import {incidentLabel} from './engine.mjs';
 import {pushAccountActive} from './accounts.mjs';
 
 const providers=new Set(['fcm.googleapis.com','updates.push.services.mozilla.com','web.push.apple.com']);
@@ -58,10 +59,11 @@ export class PushService{
   }
   eligible(i,kind,rearm){
     if(!i||i.resolution)return false;const n=this.s.network(i.network_id),d=i.device_id?this.s.device(i.device_id):null;
-    if(!n?.enabled||d?.retiredAt||d?.disabled||this.e.isShunted(i))return false;
+    const humidity=isBmsHumidity(i.category);
+    if((humidity?!this.e.bms?.canNotify(i):!n?.enabled)||d?.retiredAt||d?.disabled||this.e.isShunted(i))return false;
     if(kind==='recovery')return !!i.restored_at;
     const condition=this.s.one('SELECT last_known FROM conditions WHERE scope=? AND category=?',i.device_id||'network:'+i.network_id,i.category);
-    return !i.restored_at&&!i.processed_at&&!i.ack_at&&i.rearm===rearm&&(!i.device_id||this.e.sourceStatus(n)==='online')&&!(i.category==='bridge'&&!n.connected)&&condition?.last_known===1;
+    return !i.restored_at&&!i.processed_at&&!i.ack_at&&i.rearm===rearm&&(humidity||!i.device_id||this.e.sourceStatus(n)==='online')&&!(i.category==='bridge'&&!n.connected)&&condition?.last_known===1;
   }
   queue(){
     if(this.e.demo||!this.settings().enabled)return;
@@ -80,7 +82,7 @@ export class PushService{
   }
   payload(i,kind){
     if(kind==='test')return {title:'Zigbee Health',body:'Browser notifications are set up.',tag:'zigbee-health-test',url:'/',alarmId:null};
-    const detail=this.settings().includeDeviceNames?i.description:labels[i.category]+(kind==='recovery'?' restored.':' detected.')+' Open the health monitor to review.';
+    const detail=this.settings().includeDeviceNames?i.description:incidentLabel(i)+(kind==='recovery'?' restored.':' detected.')+' Open the health monitor to review.';
     return {title:'Zigbee Health'+(kind==='recovery'?' · Restored':''),body:detail.slice(0,240),tag:'zh-'+i.id,url:'/?alarm='+encodeURIComponent(i.id),alarmId:i.id};
   }
   deliver(){

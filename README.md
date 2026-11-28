@@ -103,6 +103,30 @@ every five seconds and hides readings if its connection to the app is lost.
 Viewing BMS requires **Health monitor** access. Editing limits also requires
 **Thresholds & retention**. Room assignments retain their existing permissions.
 
+### Humidity warnings and alerts
+
+In **BMS → Humidity warnings & alerts**, enable the all-room policy and save the
+two thresholds. Defaults are **Warning at 65% RH** and **Alert above 70% RH**;
+monitoring starts disabled. Exactly 70% remains a warning. The policy covers
+every room and unassigned humidity sensor, including future sensors. Assigned
+room devices share one incident using the highest fresh humidity reading.
+Unassigned sensors are monitored individually until assigned to rooms.
+
+The existing health fault persistence and recovery timing apply (initially
+120 and 60 seconds). A warning that becomes an alert escalates its existing
+incident and can send one new alert. Repeated readings do not repeat messages.
+Acknowledgements and shunts apply, and escalation requires fresh attention.
+Alerts appear in **Health monitor** and use the existing enabled email relay
+and health browser subscriptions. Email delivery history identifies the room
+and measurement; SMTP acceptance does not prove receipt on a phone.
+
+Missing, stale, retained or previous-connection readings neither trigger nor
+restore humidity incidents. Pending delivery rechecks current live readings.
+Restarting does not replay accepted messages. Disabling the policy suppresses
+pending delivery and records a monitoring change rather than claiming recovery.
+Room display limits remain separate; the all-room policy controls humidity
+warning and alert delivery. Simulation never sends email or browser push.
+
 ## Local use
 
 Install Node.js 24 and pnpm 11.25.0, then:

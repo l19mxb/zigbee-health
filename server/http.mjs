@@ -29,6 +29,7 @@ export function createApp(engine,{collectors=null,push=null,security=null,securi
   const floorPlan=new FloorPlan(engine,security);
   const bms=new Bms(floorPlan);
   routeFeatures.set('/api/bms/thresholds','manageThresholds');
+  routeFeatures.set('/api/bms/humidity-policy','manageThresholds');
   keypad=keypad||new Keypad(engine.s,security,accounts,{clock:()=>engine.now()});
   const allowedHosts=(origin=engine.s.get('web')?.publicOrigin||'')=>new Set(['127.0.0.1','localhost','[::1]',host,...String(publicHost).split(',').map(x=>x.trim()),...(origin?[new URL(origin).hostname]:[])].filter(Boolean));
   kiosk=kiosk||new Kiosk(keypad,{recognizesOrigin:origin=>allowedHosts().has(new URL(origin).hostname),clock:()=>engine.now()});
@@ -107,12 +108,12 @@ export function createApp(engine,{collectors=null,push=null,security=null,securi
       const deniedRead=req.method==='GET'&&((['/api/users','/api/users/keypad','/api/kiosk/settings'].includes(route)&&!admin)||(['/api/security','/api/keypad'].includes(route)&&!permissions.viewSecurity)||(route==='/api/network-log'&&!permissions.manageBrokers)||(['/api/report','/api/report.csv'].includes(route)&&!permissions.viewReports));
       const deniedWrite=req.method!=='GET'&&((adminChanges.has(route)&&!admin)||(routeFeatures.has(route)&&!hasPermission(user,routeFeatures.get(route)))||(!admin&&!routeFeatures.has(route)&&!personalChanges.has(route)));
       if(route.startsWith('/api/')&&(deniedRead||deniedWrite))return json(res,403,{error:'Your permissions do not permit this action'});
-      if(['/api/bms','/api/bms/thresholds'].includes(route)){
+      if(['/api/bms','/api/bms/thresholds','/api/bms/humidity-policy'].includes(route)){
         if(!permissions.viewHealth)return json(res,403,{error:'Health monitor access is required'});
         if(route==='/api/bms'&&req.method==='GET')return json(res,200,bms.state(permissions.manageThresholds));
-        if(route==='/api/bms/thresholds'&&req.method==='POST'){
+        if(['/api/bms/thresholds','/api/bms/humidity-policy'].includes(route)&&req.method==='POST'){
           if(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return json(res,403,{error:'Cross-origin changes are not allowed'});
-          return json(res,200,bms.save(body,actor));
+          return json(res,200,route==='/api/bms/humidity-policy'?bms.saveHumidityPolicy(body,actor):bms.save(body,actor));
         }
         return json(res,405,{error:'Method not allowed'});
       }

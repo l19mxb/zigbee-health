@@ -1,3 +1,4 @@
+import {BmsAlerts} from './bms-alerts.mjs';
 const settingsKey = 'bms';
 const measurements = [
   {key: 'temperature', label: 'Temperature', unit: '°C', min: -100, max: 150},
@@ -10,9 +11,24 @@ export class BmsError extends Error {
 }
 
 export class Bms {
-  constructor(floorPlan) { this.plan = floorPlan; this.engine = floorPlan.engine; this.store = this.engine.s; }
+  constructor(floorPlan) { this.plan = floorPlan; this.engine = floorPlan.engine; this.store = this.engine.s; this.alerts=new BmsAlerts(this); this.engine.bms=this; }
 
   configuration() { return this.store.get(settingsKey) ?? {revision: 0, rooms: []}; }
+  humidityPolicy() { return this.configuration().humidityPolicy ?? {enabled:false,warning:65,alert:70}; }
+  tick() { this.alerts.tick(); }
+  canNotify(incident) { return this.alerts.canNotify(incident); }
+
+  saveHumidityPolicy(input,actor) {
+    if(!input||Object.keys(input).some(key=>!['revision','enabled','warning','alert'].includes(key))||!Number.isSafeInteger(input.revision)||typeof input.enabled!=='boolean'||![input.warning,input.alert].every(value=>Number.isFinite(value)&&value>=0&&value<=100)||input.warning>=input.alert)throw new BmsError('Choose humidity warning and alert levels between 0 and 100, with warning below alert');
+    return this.store.transaction(()=>{
+      const current=this.configuration();
+      if(input.revision!==current.revision)throw new BmsError('BMS settings changed. Reload before saving.',409);
+      this.store.set(settingsKey,{...current,revision:current.revision+1,humidityPolicy:{enabled:input.enabled,warning:input.warning,alert:input.alert}});
+      if(!input.enabled)this.alerts.disable();
+      this.store.event('bms_humidity_policy_changed','All-room humidity warnings and alerts updated',{actor,at:this.engine.now()});
+      return this.state(true);
+    });
+  }
 
   rooms() {
     const networks = new Map(this.store.networks().map(network => [network.id, network]));
@@ -36,6 +52,7 @@ export class Bms {
 
   state(canEdit = false) {
     const config = this.configuration();
+    const humidityPolicy=this.humidityPolicy();
     const ranges = new Map(config.rooms.map(room => [room.id, room]));
     const {rooms, devices, networks} = this.rooms();
     const sources = new Map(devices.map(device => {
@@ -60,13 +77,14 @@ export class Bms {
         const range = thresholds[key] ?? {low: null, high: null};
         const below = low !== null && range.low !== null && low < range.low;
         const above = high !== null && range.high !== null && high > range.high;
-        const status = !readings.length ? 'unavailable' : below && above ? 'outside' : below ? 'low' : above ? 'high'
+        let status = !readings.length ? 'unavailable' : below && above ? 'outside' : below ? 'low' : above ? 'high'
           : key === 'illuminance' ? 'reading' : range.low === null && range.high === null ? 'unconfigured' : 'normal';
-        return {key, label, unit, low, high, status, thresholds: range, sources: readings};
+        if(key==='humidity'&&humidityPolicy.enabled&&readings.length)status=high>humidityPolicy.alert?'alert':high>=humidityPolicy.warning?'warning':status==='unconfigured'?'normal':status;
+        return {key, label, unit, low, high, status, thresholds: range, sources: readings,...(key==='humidity'?{humidityPolicy}:{} )};
       });
       return {...room, metrics, sources: roomSources.map(({readings, ...source}) => ({...source, available: readings.length > 0}))};
     };
-    return {at: this.engine.now(), revision: config.revision, canEdit, rooms: rooms.map(project), unassigned: unassigned.map(project)};
+    return {at: this.engine.now(), revision: config.revision, canEdit, rooms: rooms.map(project), unassigned: unassigned.map(project),humidityPolicy:{...humidityPolicy,faultDelaySec:this.engine.thresholds().faultDelaySec,recoveryDelaySec:this.engine.thresholds().recoveryDelaySec}};
   }
 
   save(input, actor) {
@@ -87,7 +105,7 @@ export class Bms {
       if (!this.rooms().rooms.some(room => room.id === input.roomId)) throw new BmsError('This room no longer exists. Reload the BMS page.', 409);
       const rooms = current.rooms.filter(room => room.id !== input.roomId);
       rooms.push({id: input.roomId, thresholds});
-      this.store.set(settingsKey, {revision: current.revision + 1, rooms});
+      this.store.set(settingsKey, {...current, revision: current.revision + 1, rooms});
       this.store.event('bms_thresholds_changed', 'Room temperature and humidity limits updated', {actor, at: this.engine.now()});
       return this.state(true);
     });
