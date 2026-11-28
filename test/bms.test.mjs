@@ -116,11 +116,12 @@ test('unassigned environment sensors stay visible and join device rooms after as
 test('room limits survive an actual SQLite reopen without persisting live measurements', () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'zigbee-bms-test-')), file = path.join(folder, 'health.db');
   const f = fixture(new Store(file));
-  try {f.report(0, {temperature: 27}); f.bms.save(f.limits(), 'Fixture');} finally {f.store.close();}
+  try {f.report(0, {temperature: 27}); f.bms.save(f.limits(), 'Fixture'); f.bms.directory.save({revision:f.bms.directory.revision(),action:'rename',roomId:f.bms.state().rooms[0].id,name:'Renamed study'},'Fixture');} finally {f.store.close();}
   const store = new Store(file);
   try {
     const engine = new Engine(store), security = new SecurityEngine(store), bms = new Bms(new FloorPlan(engine, security));
     assert.equal(bms.state().revision, 1); assert.equal(bms.state().rooms[0].metrics[0].thresholds.high, 25);
+    assert.equal(bms.state().rooms[0].name,'Renamed study'); assert.ok(store.devices().every(device=>device.room==='Renamed study'));
     assert.equal(bms.state().rooms[0].metrics[0].status, 'unavailable');
   } finally {store.close(); assert.ok(path.resolve(folder).startsWith(path.resolve(os.tmpdir()) + path.sep + 'zigbee-bms-test-')); fs.rmSync(folder, {recursive: true, force: true});}
 });
@@ -141,7 +142,8 @@ test('BMS HTTP requires health visibility and threshold permission, rejects cros
     assert.equal((await request('bms')).status, 401);
     const admin = (await request('login', {username: 'admin', password})).cookie;
     assert.equal((await request('bms', undefined, admin)).body.canEdit, true);
-    for (const [username, permissions] of [['reader', ['viewHealth']], ['security', ['viewSecurity']], ['editor', ['viewHealth', 'manageThresholds']], ['thresholdonly', ['manageThresholds']]]) {
+    assert.equal((await request('bms/rooms')).status,401);
+    for (const [username, permissions] of [['reader', ['viewHealth']], ['security', ['viewSecurity']], ['editor', ['viewHealth', 'manageThresholds']], ['thresholdonly', ['manageThresholds']], ['roomeditor',['viewHealth','manageDevices']], ['deviceonly',['manageDevices']]]) {
       assert.equal((await request('users', {username, role: 'viewer', password, permissions}, admin)).status, 201);
       const cookie = (await request('login', {username, password})).cookie;
       const read = await request('bms', undefined, cookie);
@@ -150,10 +152,18 @@ test('BMS HTTP requires health visibility and threshold permission, rejects cros
       assert.equal((await request('bms/thresholds', f.limits(), cookie)).status, username === 'editor' ? 200 : 403);
       const humidity={revision:f.bms.configuration().revision,enabled:false,warning:65,alert:70};
       assert.equal((await request('bms/humidity-policy',humidity,cookie)).status,username==='editor'?200:403);
+      const directory=await request('bms/rooms',undefined,cookie);
+      assert.equal(directory.status,permissions.includes('viewHealth')?200:403);
+      if(directory.status===200)assert.equal(directory.body.canEdit,username==='roomeditor');
+      assert.equal((await request('bms/rooms',{revision:f.bms.directory.revision(),action:'create',name:'Fixture office'},cookie)).status,username==='roomeditor'?200:403);
     }
     assert.equal((await request('bms/thresholds', f.limits(1), admin, {'Sec-Fetch-Site': 'cross-site'})).status, 403);
     assert.equal((await request('bms/thresholds', f.limits(), admin)).status, 409);
     assert.equal((await request('bms/thresholds', f.limits(f.bms.configuration().revision), admin)).status, 200);
     assert.equal((await request('bms/humidity-policy',{revision:f.bms.configuration().revision,enabled:true,warning:65,alert:70},admin,{'Sec-Fetch-Site':'cross-site'})).status,403);
+    const roomsBody={revision:f.bms.directory.revision(),action:'rename',roomId:f.bms.directory.state().rooms[0].id,name:'Renamed study'};
+    assert.equal((await request('bms/rooms',roomsBody,admin,{'Sec-Fetch-Site':'cross-site'})).status,403);
+    assert.equal((await request('bms/rooms',{...roomsBody,revision:'0'.repeat(64)},admin)).status,409);
+    assert.equal((await request('bms/rooms',roomsBody,admin)).status,200);
   } finally {server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); f.store.close();}
 });

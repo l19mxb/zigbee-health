@@ -84,7 +84,13 @@ Rooms come from Floor Plan device assignments, plus the room names saved in
 Device management for devices without a floor-plan room assignment. No drawing
 is required. Rooms with the same name on different floors remain separate.
 Environment sensors without a room remain visible under **Sensors without a
-room**. Device managers can choose **Assign room** to save a device room here.
+room**. Choose **Manage rooms** to create or rename a room, search sensors,
+select several and move them together. **Assign room** opens the same manager
+with that sensor selected. Renaming keeps the room’s limits and humidity alert
+identity. Moving replaces room memberships and preserves floor-plan pins. Empty
+named rooms can be removed; drawn room outlines stay in the Floor Plan editor.
+Room editing requires Device management permission. Concurrent assignment edits
+are rejected so another person’s changes cannot be overwritten.
 
 Choose **Edit limits** to set low and high temperature (°C) and humidity (% RH)
 limits for each room. Limits start unset; a blank limit is off. Either limit

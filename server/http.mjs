@@ -12,6 +12,7 @@ import {Keypad,KeypadError} from './keypad.mjs';
 import {Kiosk} from './kiosk.mjs';
 import {FloorPlan,FloorPlanError,floorPlanBodyLimit,floorPlanPermissions} from './floor-plan.mjs';
 import {Bms,BmsError} from './bms.mjs';
+import {RoomError} from './rooms.mjs';
 
 const previewUser={id:'local-preview',username:'admin',displayName:'Local preview',role:'admin',enabled:true};
 const adminChanges=new Set(['/api/users','/api/users/update','/api/users/reset-password','/api/users/revoke-sessions','/api/users/keypad','/api/kiosk/settings']);
@@ -30,6 +31,7 @@ export function createApp(engine,{collectors=null,push=null,security=null,securi
   const bms=new Bms(floorPlan);
   routeFeatures.set('/api/bms/thresholds','manageThresholds');
   routeFeatures.set('/api/bms/humidity-policy','manageThresholds');
+  routeFeatures.set('/api/bms/rooms','manageDevices');
   keypad=keypad||new Keypad(engine.s,security,accounts,{clock:()=>engine.now()});
   const allowedHosts=(origin=engine.s.get('web')?.publicOrigin||'')=>new Set(['127.0.0.1','localhost','[::1]',host,...String(publicHost).split(',').map(x=>x.trim()),...(origin?[new URL(origin).hostname]:[])].filter(Boolean));
   kiosk=kiosk||new Kiosk(keypad,{recognizesOrigin:origin=>allowedHosts().has(new URL(origin).hostname),clock:()=>engine.now()});
@@ -108,9 +110,16 @@ export function createApp(engine,{collectors=null,push=null,security=null,securi
       const deniedRead=req.method==='GET'&&((['/api/users','/api/users/keypad','/api/kiosk/settings'].includes(route)&&!admin)||(['/api/security','/api/keypad'].includes(route)&&!permissions.viewSecurity)||(route==='/api/network-log'&&!permissions.manageBrokers)||(['/api/report','/api/report.csv'].includes(route)&&!permissions.viewReports));
       const deniedWrite=req.method!=='GET'&&((adminChanges.has(route)&&!admin)||(routeFeatures.has(route)&&!hasPermission(user,routeFeatures.get(route)))||(!admin&&!routeFeatures.has(route)&&!personalChanges.has(route)));
       if(route.startsWith('/api/')&&(deniedRead||deniedWrite))return json(res,403,{error:'Your permissions do not permit this action'});
-      if(['/api/bms','/api/bms/thresholds','/api/bms/humidity-policy'].includes(route)){
+      if(['/api/bms','/api/bms/thresholds','/api/bms/humidity-policy','/api/bms/rooms'].includes(route)){
         if(!permissions.viewHealth)return json(res,403,{error:'Health monitor access is required'});
         if(route==='/api/bms'&&req.method==='GET')return json(res,200,bms.state(permissions.manageThresholds));
+        if(route==='/api/bms/rooms'){
+          if(req.method==='GET')return json(res,200,bms.directory.state(permissions.manageDevices));
+          if(req.method==='POST'){
+            if(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return json(res,403,{error:'Cross-origin changes are not allowed'});
+            return json(res,200,bms.directory.save(body,actor));
+          }
+        }
         if(['/api/bms/thresholds','/api/bms/humidity-policy'].includes(route)&&req.method==='POST'){
           if(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return json(res,403,{error:'Cross-origin changes are not allowed'});
           return json(res,200,route==='/api/bms/humidity-policy'?bms.saveHumidityPolicy(body,actor):bms.save(body,actor));
@@ -236,6 +245,6 @@ export function createApp(engine,{collectors=null,push=null,security=null,securi
       const relative=decodeURIComponent(route).replace(/^\/+/,'');const candidate=path.resolve(dist,relative||'index.html');if(candidate!==dist&&!candidate.startsWith(dist+path.sep))return json(res,403,{error:'Invalid path'});
       const file=fs.existsSync(candidate)&&fs.statSync(candidate).isFile()?candidate:path.join(dist,'index.html');if(!fs.existsSync(file))return json(res,503,{error:'Build the frontend first'});
       const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.woff2':'font/woff2','.png':'image/png','.webmanifest':'application/manifest+json'}[path.extname(file)]||'application/octet-stream';if(path.basename(file)==='sw.js')res.setHeader('Service-Worker-Allowed','/');res.writeHead(200,{'Content-Type':mime,'Cache-Control':path.extname(file)==='.html'||path.basename(file)==='sw.js'?'no-cache':'public,max-age=3600'});fs.createReadStream(file).pipe(res);
-    }catch(e){if(!res.headersSent){if(e instanceof KeypadError&&e.retryAfter)res.setHeader('Retry-After',String(e.retryAfter));const status=e instanceof KeypadError||e instanceof FloorPlanError||e instanceof BmsError?e.statusCode:e instanceof SecuritySettingsConflict||e instanceof SecurityCycleConflict?409:400;json(res,status,{error:e.message||'Request failed'});}else res.end();}
+    }catch(e){if(!res.headersSent){if(e instanceof KeypadError&&e.retryAfter)res.setHeader('Retry-After',String(e.retryAfter));const status=e instanceof KeypadError||e instanceof FloorPlanError||e instanceof BmsError||e instanceof RoomError?e.statusCode:e instanceof SecuritySettingsConflict||e instanceof SecurityCycleConflict?409:400;json(res,status,{error:e.message||'Request failed'});}else res.end();}
   });
 }

@@ -65,7 +65,8 @@ export class BmsAlerts {
     }
     for(const old of previous)if(!next.some(binding=>binding.id===old.id))this.closeBinding(old,'Room humidity monitoring assignment removed');
     this.live=live;
-    if(JSON.stringify(previous)!==JSON.stringify(next))this.s.set(runtimeKey,next);
+    const canonical = bindings => JSON.stringify([...bindings].sort((a,b)=>a.id.localeCompare(b.id)));
+    if(canonical(previous)!==canonical(next))this.s.set(runtimeKey,next);
   }
   canNotify(incident) {
     if(!this.bms.humidityPolicy().enabled)return false;

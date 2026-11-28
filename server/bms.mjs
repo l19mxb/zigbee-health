@@ -1,4 +1,5 @@
 import {BmsAlerts} from './bms-alerts.mjs';
+import {Rooms} from './rooms.mjs';
 const settingsKey = 'bms';
 const measurements = [
   {key: 'temperature', label: 'Temperature', unit: '°C', min: -100, max: 150},
@@ -11,7 +12,7 @@ export class BmsError extends Error {
 }
 
 export class Bms {
-  constructor(floorPlan) { this.plan = floorPlan; this.engine = floorPlan.engine; this.store = this.engine.s; this.alerts=new BmsAlerts(this); this.engine.bms=this; }
+  constructor(floorPlan) { this.plan = floorPlan; this.engine = floorPlan.engine; this.store = this.engine.s; this.directory=new Rooms(this); this.alerts=new BmsAlerts(this); this.engine.bms=this; }
 
   configuration() { return this.store.get(settingsKey) ?? {revision: 0, rooms: []}; }
   humidityPolicy() { return this.configuration().humidityPolicy ?? {enabled:false,warning:65,alert:70}; }
@@ -38,16 +39,9 @@ export class Bms {
     const rooms = this.plan.layout().floors.flatMap(floor => floor.rooms.map(room => {
       const deviceIds = (room.deviceIds ?? []).filter(id => ids.has(id));
       deviceIds.forEach(id => linked.add(id));
-      return {id: JSON.stringify(['floor', floor.id, room.id]), name: room.name, floor: floor.name, deviceIds};
+      return {id: JSON.stringify(['floor', floor.id, room.id]), name: room.name, floor: floor.name, kind: 'floor', floorId: floor.id, floorRoomId: room.id, deviceIds};
     }));
-    const named = new Map();
-    for (const device of devices) {
-      const name = device.room?.trim();
-      if (!name || linked.has(device.id)) continue;
-      if (!named.has(name)) named.set(name, {id: JSON.stringify(['device-room', name]), name, floor: 'Device rooms', deviceIds: []});
-      named.get(name).deviceIds.push(device.id);
-    }
-    return {rooms: [...rooms, ...named.values()], devices, networks};
+    return {rooms: [...rooms, ...this.directory.namedRooms(devices, linked)], devices, networks};
   }
 
   state(canEdit = false) {
