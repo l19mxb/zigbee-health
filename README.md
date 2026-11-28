@@ -77,6 +77,16 @@ quality. Use **Security** to see configured zone states and alarm details. The
 available layers follow your account permissions. **Map only** provides a
 larger view for a tablet or wall display.
 
+## Health alarm readings
+
+Each alarm shows **At trigger** (the original recorded value or condition) beside
+**Now** (the latest fresh reading and its current status). Humidity can therefore
+show an alert latched at 77% RH alongside a current 63% RH / Normal reading.
+Battery readings use percent and link quality uses LQI. Source/report times are
+shown when available. Old records without an original raise event say **Not
+recorded**; unavailable, stale or previous-connection measurements are not shown
+as current readings. These details do not acknowledge, process or rearm alarms.
+
 ## BMS room monitoring
 
 Open **BMS** to see temperature, relative humidity and light levels by room.

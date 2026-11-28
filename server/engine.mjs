@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {DeviceLifecycle} from './lifecycle.mjs';
 import {defaults} from './store.mjs';
 import {isBmsHumidity} from './bms-alerts.mjs';
+import {alarmDetails} from './alarm-details.mjs';
 
 const HOUR=3600000,DAY=24*HOUR;
 export const labels={offline:'Offline',stale:'Stale reading',battery:'Low battery',signal:'Weak signal',flapping:'Repeated dropouts',missing:'Missing from inventory',broker:'Broker unavailable',bridge:'Bridge unavailable',subscription:'Topic subscription rejected'};
@@ -194,7 +195,8 @@ export class Engine extends DeviceLifecycle {
     const netMap=new Map(networks.map(n=>[n.id,n]));
     const devices=this.s.devices().map(d=>this.deviceState(d,netMap.get(d.networkId),incidents));
     const map=new Map(devices.map(d=>[d.id,d]));
-    const alarms=incidents.map(i=>({...i,deviceName:(isBmsHumidity(i.category)?this.bms?.alerts.live.get(i.category)?.room:null)||map.get(i.device_id)?.name||netMap.get(i.network_id)?.label||'Network',networkLabel:netMap.get(i.network_id)?.label,issue:isBmsHumidity(i.category)?(i.priority==='critical'?'Humidity alert':'Humidity warning'):issueLabel(i.category),shunted:this.isShunted(i),humidityLatched:isBmsHumidity(i.category),monitoringSuspended:isBmsHumidity(i.category)?false:!!i.device_id&&(map.get(i.device_id)?.disabled||this.sourceStatus(netMap.get(i.network_id))!=='online')}));
+    const details=alarmDetails(this,incidents,map,netMap);
+    const alarms=incidents.map(i=>({...i,...details.get(i.id),deviceName:(isBmsHumidity(i.category)?this.bms?.alerts.live.get(i.category)?.room:null)||map.get(i.device_id)?.name||netMap.get(i.network_id)?.label||'Network',networkLabel:netMap.get(i.network_id)?.label,issue:isBmsHumidity(i.category)?(i.priority==='critical'?'Humidity alert':'Humidity warning'):issueLabel(i.category),shunted:this.isShunted(i),humidityLatched:isBmsHumidity(i.category),monitoringSuspended:isBmsHumidity(i.category)?false:!!i.device_id&&(map.get(i.device_id)?.disabled||this.sourceStatus(netMap.get(i.network_id))!=='online')}));
     return {at:this.now(),demo:this.demo,timezone:this.timezone,links:this.s.all('SELECT * FROM device_links ORDER BY created_at'),networks:networks.map(({password,...n})=>({...n,passwordSet:!!password,status:this.sourceStatus(n)})),devices,alarms,shunts:this.shunts(),thresholds:this.thresholds(),events:this.s.all('SELECT * FROM events ORDER BY at DESC,id DESC LIMIT 200'),email:{...this.s.get('email'),password:undefined,passwordSet:!!this.s.get('email')?.password},deliveries:this.s.all('SELECT o.*,i.description AS summary FROM outbox o LEFT JOIN incidents i ON i.id=o.incident_id ORDER BY o.created_at DESC LIMIT 50'),storage:{bytes:this.s.one('PRAGMA page_count').page_count*this.s.one('PRAGMA page_size').page_size,createdAt:this.s.get('createdAt'),lastPruneAt:this.s.get('lastPruneAt'),retentionDays:this.thresholds().retentionDays,oldestSampleAt:this.s.one('SELECT min(bucket) AS at FROM samples').at,lastBackupAt:this.s.get('lastBackupAt')}};
   }
   report(id,days=7){

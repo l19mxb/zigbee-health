@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 
 export const isBmsHumidity = category => /^bms_humidity:[a-f0-9]{24}$/.test(category ?? '');
-const categoryFor = id => 'bms_humidity:' + createHash('sha256').update(id).digest('hex').slice(0,24);
+export const humidityCategoryFor = id => 'bms_humidity:' + createHash('sha256').update(id).digest('hex').slice(0,24);
 const runtimeKey = 'bmsHumidityRuntime';
 
 /** Room humidity incidents use the existing health acknowledgement and delivery queues. */
@@ -43,7 +43,7 @@ export class BmsAlerts {
       const anchorId=prior&&ids.has(prior.anchorId)?prior.anchorId:humidity?.sources.map(source=>source.deviceId).sort()[0];
       if(!anchorId)continue;
       const anchor=this.s.device(anchorId);if(!anchor||anchor.disabled||anchor.retiredAt)continue;
-      const category=categoryFor(group.id);
+      const category=humidityCategoryFor(group.id);
       if(prior&&prior.anchorId!==anchorId)this.closeBinding(prior,'Room humidity sensor assignment changed');
       const binding={id:group.id,anchorId,category,unassigned:group.unassigned===true};
       const value=humidity?.high??null;
