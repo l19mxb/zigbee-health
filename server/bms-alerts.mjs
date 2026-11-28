@@ -7,6 +7,9 @@ const runtimeKey = 'bmsHumidityRuntime';
 /** Room humidity incidents use the existing health acknowledgement and delivery queues. */
 export class BmsAlerts {
   constructor(bms) { this.bms=bms; this.e=bms.engine; this.s=bms.store; this.live=new Map(); this.candidates=new Map(); }
+  pending(category) {
+    return this.s.one('SELECT * FROM incidents WHERE category=? AND processed_at IS NULL ORDER BY opened_at DESC,id DESC LIMIT 1',category);
+  }
   groups() {
     const state=this.bms.state(),previous=this.s.get(runtimeKey) ?? [];
     const groups=[...state.rooms,...state.unassigned];
@@ -49,17 +52,21 @@ export class BmsAlerts {
       if(level===null){this.candidates.delete(category);next.push(binding);continue;}
       let candidate=this.candidates.get(category);
       if(!candidate||candidate.level!==level){candidate={level,since:now};this.candidates.set(category,candidate);}
-      const active=this.e.active(anchorId,category),current=active?(active.priority==='critical'?2:1):0;
-      const delay=level>current?this.e.thresholds().faultDelaySec:this.e.thresholds().recoveryDelaySec;
-      if(level!==current&&now-candidate.since>=delay*1000){
+      // An unprocessed room incident is the latch, including after recovery or restart.
+      // Severity may increase, but acknowledgement and notification generation never reset.
+      const pending=this.pending(category);
+      const active=pending&&pending.restored_at===null;
+      const delay=level>0?this.e.thresholds().faultDelaySec:this.e.thresholds().recoveryDelaySec;
+      const changed=!pending?level>0:!pending.resolution&&(level===0?active:!active||level===2&&pending.priority!=='critical');
+      if(changed&&now-candidate.since>=delay*1000){
         const description=group.name+': humidity '+value+'% RH · '+(level===2?'Alert above '+policy.alert+'%':level===1?'Warning at '+policy.warning+'%':'below '+policy.warning+'%');
-        if(!active&&level>0)this.e.condition({scope:anchorId,deviceId:anchorId,networkId:anchor.networkId,category,value:true,priority:level===2?'critical':'warning',description,thresholds:{...this.e.thresholds(),faultDelaySec:0}});
-        else if(active&&level===0){this.s.run('UPDATE incidents SET description=? WHERE id=?',description,active.id);this.e.condition({scope:anchorId,deviceId:anchorId,networkId:active.network_id,category,value:false,description,thresholds:{...this.e.thresholds(),recoveryDelaySec:0}});}
-        else if(active){
-          const escalation=level>current;
-          this.s.run('UPDATE incidents SET priority=?,description=?,rearm=rearm+?,ack_at=CASE WHEN ? THEN NULL ELSE ack_at END,ack_by=CASE WHEN ? THEN NULL ELSE ack_by END WHERE id=?',level===2?'critical':'warning',description,escalation?1:0,escalation?1:0,escalation?1:0,active.id);
-          this.s.event(escalation?'bms_humidity_escalated':'bms_humidity_warning',description,{deviceId:anchorId,networkId:active.network_id,incidentId:active.id,at:now});
-        }
+        if(!pending)this.e.condition({scope:anchorId,deviceId:anchorId,networkId:anchor.networkId,category,value:true,priority:level===2?'critical':'warning',description,thresholds:{...this.e.thresholds(),faultDelaySec:0}});
+        else this.s.transaction(()=>{
+          const priority=level===2?'critical':pending.priority;
+          this.s.run('UPDATE incidents SET priority=?,description=?,restored_at=? WHERE id=?',priority,description,level===0?now:null,pending.id);
+          this.s.run('INSERT INTO conditions VALUES(?,?,?,?,?) ON CONFLICT(scope,category) DO UPDATE SET since=excluded.since,recover_since=excluded.recover_since,last_known=excluded.last_known',pending.device_id,category,level>0?candidate.since:null,level===0?candidate.since:null,level>0?1:0);
+          this.s.event(level===0?'alarm_restored':active?'bms_humidity_escalated':'bms_humidity_reactivated',description,{deviceId:pending.device_id,networkId:pending.network_id,incidentId:pending.id,at:now});
+        });
       }
       next.push(binding);
     }
@@ -68,15 +75,23 @@ export class BmsAlerts {
     const canonical = bindings => JSON.stringify([...bindings].sort((a,b)=>a.id.localeCompare(b.id)));
     if(canonical(previous)!==canonical(next))this.s.set(runtimeKey,next);
   }
-  canNotify(incident) {
-    if(!this.bms.humidityPolicy().enabled)return false;
+  reading(incident) {
+    if(!this.bms.humidityPolicy().enabled)return null;
     const live=this.live.get(incident.category);
-    if(!live||live.value===null||live.anchorId!==incident.device_id)return false;
+    if(!live||live.value===null)return null;
     const state=this.bms.state(),group=[...state.rooms,...state.unassigned].find(room=>room.id===live.id);
     const value=group?.metrics.find(metric=>metric.key==='humidity')?.high;
-    if(value===null||value===undefined)return false;
-    const policy=this.bms.humidityPolicy(),level=value>policy.alert?2:value>=policy.warning?1:0;
-    return incident.restored_at!=null?level===0:level===(incident.priority==='critical'?2:1);
+    return value??null;
+  }
+  canNotify(incident,{kind='alarm',channel,subscriptionId=null}={}) {
+    if(kind!=='alarm'||incident.processed_at!=null||incident.restored_at!=null||incident.resolution||this.pending(incident.category)?.id!==incident.id)return false;
+    const value=this.reading(incident);
+    if(value===null||value<this.bms.humidityPolicy().warning)return false;
+    // Existing generations from before latching was installed cannot replay either.
+    // Suppressed/uncertain attempts also remain final for this unprocessed cycle.
+    if(channel==='email'&&this.s.one("SELECT o.id FROM outbox o JOIN incidents i ON i.id=o.incident_id WHERE i.category=? AND i.processed_at IS NULL AND o.kind='alarm' AND o.status<>'queued' LIMIT 1",incident.category))return false;
+    if(channel==='push'&&subscriptionId&&this.s.one("SELECT o.id FROM push_outbox o JOIN incidents i ON i.id=o.incident_id WHERE i.category=? AND i.processed_at IS NULL AND o.subscription_id=? AND o.kind='alarm' AND o.status<>'queued' LIMIT 1",incident.category,subscriptionId))return false;
+    return true;
   }
   disable() {
     const bindings=this.s.get(runtimeKey)??[];

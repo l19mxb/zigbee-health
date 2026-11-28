@@ -17,7 +17,7 @@ export class Bms {
   configuration() { return this.store.get(settingsKey) ?? {revision: 0, rooms: []}; }
   humidityPolicy() { return this.configuration().humidityPolicy ?? {enabled:false,warning:65,alert:70}; }
   tick() { this.alerts.tick(); }
-  canNotify(incident) { return this.alerts.canNotify(incident); }
+  canNotify(incident, context) { return this.alerts.canNotify(incident, context); }
 
   saveHumidityPolicy(input,actor) {
     if(!input||Object.keys(input).some(key=>!['revision','enabled','warning','alert'].includes(key))||!Number.isSafeInteger(input.revision)||typeof input.enabled!=='boolean'||![input.warning,input.alert].every(value=>Number.isFinite(value)&&value>=0&&value<=100)||input.warning>=input.alert)throw new BmsError('Choose humidity warning and alert levels between 0 and 100, with warning below alert');

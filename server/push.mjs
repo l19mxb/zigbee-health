@@ -57,10 +57,10 @@ export class PushService{
     const sub=this.owned(id,userId,admin);
     this.s.transaction(()=>{this.s.run('DELETE FROM push_outbox WHERE subscription_id=?',id);if(this.securityTable())this.s.run("UPDATE security_push_deliveries SET status='suppressed',error='Browser removed',finished_at=? WHERE subscription_id=? AND status='queued'",this.e.now(),id);this.s.run('DELETE FROM push_subscriptions WHERE id=?',id);this.s.event('push_browser_removed','Browser notifications removed for '+sub.label,{actor,at:this.e.now()});});
   }
-  eligible(i,kind,rearm){
+  eligible(i,kind,rearm,subscriptionId=null){
     if(!i||i.resolution)return false;const n=this.s.network(i.network_id),d=i.device_id?this.s.device(i.device_id):null;
     const humidity=isBmsHumidity(i.category);
-    if((humidity?!this.e.bms?.canNotify(i):!n?.enabled)||d?.retiredAt||d?.disabled||this.e.isShunted(i))return false;
+    if((humidity?!this.e.bms?.canNotify(i,{kind,channel:'push',subscriptionId}):!n?.enabled)||d?.retiredAt||d?.disabled||this.e.isShunted(i))return false;
     if(kind==='recovery')return !!i.restored_at;
     const condition=this.s.one('SELECT last_known FROM conditions WHERE scope=? AND category=?',i.device_id||'network:'+i.network_id,i.category);
     return !i.restored_at&&!i.processed_at&&!i.ack_at&&i.rearm===rearm&&(humidity||!i.device_id||this.e.sourceStatus(n)==='online')&&!(i.category==='bridge'&&!n.connected)&&condition?.last_known===1;
@@ -68,8 +68,8 @@ export class PushService{
   queue(){
     if(this.e.demo||!this.settings().enabled)return;
     for(const sub of this.s.all('SELECT id,user_id FROM push_subscriptions WHERE disabled_at IS NULL').filter(sub=>this.accountActive(sub,'viewHealth')))for(const i of this.s.all('SELECT * FROM incidents WHERE processed_at IS NULL')){
-      if(this.eligible(i,'alarm',i.rearm))this.s.run("INSERT OR IGNORE INTO push_outbox VALUES(?,?,?,?,?,?,'queued',NULL,NULL)",randomUUID(),i.id,sub.id,'alarm',i.rearm,this.e.now());
-      if(this.settings().recovery&&this.eligible(i,'recovery',i.rearm)&&this.s.one("SELECT id FROM push_outbox WHERE subscription_id=? AND incident_id=? AND kind='alarm' AND status='accepted'",sub.id,i.id))this.s.run("INSERT OR IGNORE INTO push_outbox VALUES(?,?,?,?,?,?,'queued',NULL,NULL)",randomUUID(),i.id,sub.id,'recovery',i.rearm,this.e.now());
+      if(this.eligible(i,'alarm',i.rearm,sub.id))this.s.run("INSERT OR IGNORE INTO push_outbox VALUES(?,?,?,?,?,?,'queued',NULL,NULL)",randomUUID(),i.id,sub.id,'alarm',i.rearm,this.e.now());
+      if(this.settings().recovery&&this.eligible(i,'recovery',i.rearm,sub.id)&&this.s.one("SELECT id FROM push_outbox WHERE subscription_id=? AND incident_id=? AND kind='alarm' AND status='accepted'",sub.id,i.id))this.s.run("INSERT OR IGNORE INTO push_outbox VALUES(?,?,?,?,?,?,'queued',NULL,NULL)",randomUUID(),i.id,sub.id,'recovery',i.rearm,this.e.now());
     }
   }
   async test(id,userId=null,admin=true){
@@ -99,7 +99,7 @@ export class PushService{
         if(this.s.one('SELECT status FROM push_outbox WHERE id=?',job.id)?.status!=='queued')continue;
         const pair=this.s.get('pushVapid'),origin=this.s.get('web')?.publicOrigin;
         const sub=this.s.one('SELECT * FROM push_subscriptions WHERE id=? AND disabled_at IS NULL',job.subscription_id),i=job.incident_id?this.s.one('SELECT * FROM incidents WHERE id=?',job.incident_id):null;
-        if(!this.settings().enabled||!pair||!origin||!sub||!this.accountActive(sub,job.kind==='test'?null:'viewHealth')||this.e.now()-job.created_at>300000||job.kind!=='test'&&!this.eligible(i,job.kind,job.rearm)){this.s.run("UPDATE push_outbox SET status='suppressed',finished_at=? WHERE id=?",this.e.now(),job.id);continue;}
+        if(!this.settings().enabled||!pair||!origin||!sub||!this.accountActive(sub,job.kind==='test'?null:'viewHealth')||this.e.now()-job.created_at>300000||job.kind!=='test'&&!this.eligible(i,job.kind,job.rearm,job.subscription_id)){this.s.run("UPDATE push_outbox SET status='suppressed',finished_at=? WHERE id=?",this.e.now(),job.id);continue;}
         const claim=this.s.run("UPDATE push_outbox SET status='delivering' WHERE id=? AND status='queued'",job.id);if(!claim.changes)continue;
         try{
           const subscription=validateSubscription(JSON.parse(this.s.unseal(sub.json)));

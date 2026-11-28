@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import {Store} from '../server/store.mjs';
 import {Engine} from '../server/engine.mjs';
 import {SecurityEngine} from '../server/security.mjs';
@@ -19,7 +20,7 @@ function fixture({demo=false}={}) {
   const tick=(advance=0)=>{now+=advance;bms.tick();e.queueNotifications();};
   const incidents=()=>s.all("SELECT * FROM incidents WHERE category LIKE 'bms_humidity:%' ORDER BY opened_at");
   const messages=[],deliver=()=>e.deliver(async message=>{messages.push(message);});
-  return {s,e,security,bms,devices,report,enable,tick,incidents,messages,deliver,now:()=>now,close:()=>s.close()};
+  return {s,e,security,bms,devices,report,enable,tick,incidents,messages,deliver,now:()=>now,advance:ms=>{now+=ms;},close:()=>s.close()};
 }
 
 test('humidity policy starts disabled without startup writes and preserves room limits on both save paths',()=>{
@@ -47,19 +48,22 @@ test('65 is a warning, exactly 70 remains a warning, above 70 is an alert, with 
   }
 });
 
-test('one room uses the highest fresh reading and one incident; escalation sends once and retains incident identity',async()=>{
+test('one room latches until processing; fluctuations and escalation preserve acknowledgement without resending',async()=>{
   const f=fixture();try{
     f.enable();f.report(0,66);f.report(1,68);f.tick();f.tick(120000);await f.deliver();
     const original=f.incidents()[0],bindings=f.s.get('bmsHumidityRuntime');assert.equal(f.incidents().length,1);assert.equal(f.messages.length,1);assert.match(f.messages[0].subject,/Humidity warning/);assert.match(f.messages[0].text,/Study: humidity 68/);
     for(let i=0;i<10;i++){f.tick(5000);await f.deliver();}assert.equal(f.messages.length,1);
     f.e.acknowledge([original.id],'Fixture operator');f.report(1,75);f.tick();f.tick(119999);assert.equal(f.incidents()[0].priority,'warning');
     f.tick(1);await f.deliver();const escalated=f.incidents()[0];
-    assert.equal(escalated.id,original.id);assert.equal(escalated.priority,'critical');assert.equal(escalated.rearm,1);assert.equal(escalated.ack_at,null);
+    assert.equal(escalated.id,original.id);assert.equal(escalated.priority,'critical');assert.equal(escalated.rearm,0);assert.ok(escalated.ack_at);assert.equal(escalated.ack_by,'Fixture operator');
     assert.deepEqual(f.s.get('bmsHumidityRuntime'),bindings);
-    assert.equal(f.messages.length,2);assert.match(f.messages[1].subject,/Humidity alert/);
-    f.tick(10000);await f.deliver();assert.equal(f.messages.length,2);
-    f.report(1,68);f.tick();f.tick(60000);await f.deliver();assert.equal(f.incidents()[0].priority,'warning');assert.equal(f.messages.length,2);
-    f.report(0,60);f.report(1,64);f.tick();f.tick(60000);await f.deliver();assert.ok(f.incidents()[0].restored_at);assert.equal(f.messages.length,3);assert.match(f.messages[2].subject,/Restored/);assert.match(f.messages[2].text,/humidity 64% RH.*below 65/);
+    assert.equal(f.messages.length,1);
+    f.tick(10000);await f.deliver();assert.equal(f.messages.length,1);
+    f.report(1,68);f.tick();f.tick(60000);await f.deliver();assert.equal(f.incidents()[0].priority,'critical');assert.equal(f.messages.length,1);
+    f.report(0,60);f.report(1,64);f.tick();f.tick(60000);await f.deliver();assert.ok(f.incidents()[0].restored_at);assert.equal(f.messages.length,1);
+    for(const humidity of [80,64,66,64,75,64]){f.report(1,humidity);f.tick();f.tick(humidity>=65?120000:60000);await f.deliver();assert.equal(f.incidents().length,1);assert.equal(f.messages.length,1);assert.ok(f.incidents()[0].ack_at);}
+    f.e.process(original.id,'Fixture operator');f.report(1,80);f.tick();f.tick(120000);await f.deliver();
+    assert.equal(f.incidents().length,2);assert.equal(f.messages.length,2);assert.notEqual(f.incidents()[1].id,original.id);
   }finally{f.close();}
 });
 
@@ -72,7 +76,7 @@ test('high humidity starts with only the alert, and a queued lower severity cann
     g.enable();g.report(0,66);g.tick();g.tick(120000);
     g.report(0,80);g.tick();g.tick(120000);await g.deliver();
     assert.equal(g.messages.length,1);assert.match(g.messages[0].subject,/Humidity alert/);
-    assert.equal(g.s.one("SELECT count(*) AS n FROM outbox WHERE status='suppressed'").n,1);
+    assert.equal(g.s.one("SELECT count(*) AS n FROM outbox WHERE status='suppressed'").n,0);
   }finally{g.close();}
 });
 
@@ -81,6 +85,7 @@ test('retained, stale and disconnected sources cannot raise, recover or deliver 
     f.enable();f.report(0,80,{retain:true});f.tick();f.tick(120000);assert.equal(f.incidents().length,0);
     f.report(0,80);f.tick();f.tick(120000);assert.equal(f.incidents().length,1);
     const n=f.s.network('fixture');n.connected=false;f.s.saveNetwork(n);
+    const memory=f.e.snapshot().alarms.find(alarm=>alarm.id===f.incidents()[0].id);assert.equal(memory.humidityLatched,true);assert.equal(memory.monitoringSuspended,false);
     assert.equal(new PushService(f.e).eligible(f.incidents()[0],'alarm',0),false);
     await f.deliver();assert.equal(f.messages.length,0);
     f.tick(300000);assert.equal(f.incidents()[0].restored_at,null);
@@ -94,7 +99,7 @@ test('outages reset pending persistence and disabling/re-enabling cannot reuse a
     f.enable();f.report(0,80);f.tick();f.tick(100000);
     const n=f.s.network('fixture');n.connected=false;f.s.saveNetwork(n);f.tick(300000);
     n.connected=true;n.connectedAt=f.now();f.s.saveNetwork(n);f.report(0,80);f.tick();f.tick(119999);assert.equal(f.incidents().length,0);f.tick(1);assert.equal(f.incidents().length,1);
-    f.enable(false);assert.equal(f.incidents()[0].resolution,'Room humidity monitoring disabled');f.enable();f.tick();f.tick(119999);assert.equal(f.incidents().length,1);f.tick(1);assert.equal(f.incidents().length,2);
+    f.enable(false);assert.equal(f.incidents()[0].resolution,'Room humidity monitoring disabled');f.enable();f.tick();f.tick(120000);assert.equal(f.incidents().length,1);f.e.process(f.incidents()[0].id,'Fixture');f.tick();assert.equal(f.incidents().length,2);
   }finally{f.close();}
 });
 
@@ -133,5 +138,61 @@ test('restarting monitor instances keeps accepted incidents without replay and w
     security.ingest(f.devices[0].id,{humidity:80});restarted.tick();f.e.queueNotifications();await f.deliver();
     assert.equal(f.incidents().length,1);assert.equal(f.messages.length,1);
     assert.equal(f.incidents()[0].id,original.id);
+  }finally{f.close();}
+});
+
+test('a restored unprocessed room stays latched through restart until explicitly processed',async()=>{
+  const f=fixture();try{
+    f.enable();f.report(0,80);f.tick();f.tick(120000);await f.deliver();const original=f.incidents()[0];
+    f.report(0,64);f.tick();f.tick(60000);assert.ok(f.incidents()[0].restored_at);
+    const security=new SecurityEngine(f.s,{clock:f.now}),restarted=new Bms(new FloorPlan(f.e,security));
+    const before=f.s.all('SELECT * FROM settings ORDER BY key');restarted.tick();assert.deepEqual(f.s.all('SELECT * FROM settings ORDER BY key'),before);
+    security.ingest(f.devices[0].id,{humidity:80});restarted.tick();f.advance(120000);restarted.tick();f.e.queueNotifications();await f.deliver();
+    assert.equal(f.incidents().length,1);assert.equal(f.incidents()[0].id,original.id);assert.equal(f.incidents()[0].restored_at,null);assert.equal(f.messages.length,1);
+    assert.throws(()=>f.e.process(original.id,'Fixture'),/Only restored/);
+  }finally{f.close();}
+});
+
+test('legacy queued generations, duplicate unprocessed incidents and recovery messages cannot replay accepted room alerts',async()=>{
+  const f=fixture();try{
+    f.enable();f.report(0,80);f.tick();f.tick(120000);await f.deliver();const old=f.incidents()[0];
+    f.s.run('UPDATE incidents SET restored_at=? WHERE id=?',f.now(),old.id);
+    const legacyId=crypto.randomUUID();
+    f.s.run('INSERT INTO incidents(id,device_id,network_id,category,priority,opened_at,description,rearm) VALUES(?,?,?,?,?,?,?,3)',legacyId,old.device_id,old.network_id,old.category,'critical',f.now()+1,'Legacy repeated humidity alarm');
+    f.s.run("INSERT INTO outbox VALUES(?,?, 'alarm',3,?,'queued',NULL,NULL)",crypto.randomUUID(),legacyId,f.now());
+    f.tick();await f.deliver();assert.equal(f.messages.length,1);assert.equal(f.s.one("SELECT status FROM outbox WHERE incident_id=?",legacyId).status,'suppressed');
+    f.report(0,64);f.tick();f.tick(60000);
+    f.s.run("INSERT INTO outbox VALUES(?,?, 'recovery',3,?,'queued',NULL,NULL)",crypto.randomUUID(),legacyId,f.now());
+    await f.deliver();assert.equal(f.messages.length,1);assert.equal(f.s.one("SELECT status FROM outbox WHERE incident_id=? AND kind='recovery'",legacyId).status,'suppressed');
+    assert.equal(f.e.processAllRestored('Fixture'),2);f.report(0,80);f.tick();f.tick(120000);await f.deliver();assert.equal(f.messages.length,2);
+  }finally{f.close();}
+});
+
+test('ending or expiring a humidity shunt never rearms its latch while ordinary health shunts still rearm',async()=>{
+  const f=fixture();try{
+    f.enable();f.report(0,80);f.tick();f.tick(120000);await f.deliver();const original=f.incidents()[0];
+    f.e.acknowledge([original.id],'Fixture');
+    const shunt=f.e.shunt({scopeType:'device',scopeId:original.device_id,category:original.category,durationMin:1,reason:'Fixture'},'Fixture');
+    f.e.cancelShunt(shunt.id,'Fixture');f.tick();await f.deliver();assert.equal(f.messages.length,1);assert.equal(f.incidents()[0].rearm,0);assert.ok(f.incidents()[0].ack_at);
+    f.e.shunt({scopeType:'device',scopeId:original.device_id,category:original.category,durationMin:1,reason:'Fixture expiry'},'Fixture');
+    f.e.condition({scope:original.device_id,deviceId:original.device_id,networkId:'fixture',category:'battery',value:true,description:'Fixture battery',thresholds:{...f.e.thresholds(),faultDelaySec:0}});
+    const ordinary=f.s.one("SELECT * FROM incidents WHERE category='battery'");f.e.acknowledge([ordinary.id],'Fixture');
+    const broad=f.e.shunt({scopeType:'device',scopeId:original.device_id,durationMin:1,reason:'Fixture all health'},'Fixture');f.e.cancelShunt(broad.id,'Fixture');
+    assert.equal(f.s.one('SELECT rearm FROM incidents WHERE id=?',ordinary.id).rearm,1);
+    f.tick(61000);f.e.tick();await f.deliver();assert.equal(f.incidents()[0].rearm,0);assert.ok(f.incidents()[0].ack_at);
+  }finally{f.close();}
+});
+
+test('each browser gets one humidity notification per processed cycle, independently from email',async()=>{
+  const f=fixture();try{
+    const sent=[],push=new PushService(f.e,{send:async(...args)=>sent.push(args)});
+    push.configure({enabled:true,recovery:true,includeDeviceNames:true,publicOrigin:'https://humidity.example.test'},'Fixture');
+    const subscribe=suffix=>{const key=crypto.createECDH('prime256v1');key.generateKeys();return push.subscribe({endpoint:'https://fcm.googleapis.com/fcm/send/humidity-fixture-'+suffix,keys:{p256dh:key.getPublicKey().toString('base64url'),auth:crypto.randomBytes(16).toString('base64url')}},'Fixture '+suffix,'Fixture').id;};
+    const first=subscribe('one'),second=subscribe('two');f.enable();f.report(0,66);f.tick();f.tick(120000);await f.deliver();push.queue();await push.deliver();assert.equal(sent.length,2);
+    for(const humidity of [80,64,70,64,80,64]){f.report(0,humidity);f.tick();f.tick(humidity>=65?120000:60000);await f.deliver();push.queue();await push.deliver();}
+    assert.equal(f.messages.length,1);assert.equal(sent.length,2);assert.equal(f.incidents().length,1);
+    assert.equal(f.s.one("SELECT count(*) n FROM push_outbox WHERE kind='recovery'").n,0);
+    for(const id of [first,second])assert.equal(f.s.one("SELECT count(*) n FROM push_outbox WHERE subscription_id=? AND status='accepted'",id).n,1);
+    f.e.processAllRestored('Fixture');f.report(0,80);f.tick();f.tick(120000);await f.deliver();push.queue();await push.deliver();assert.equal(f.messages.length,2);assert.equal(sent.length,4);
   }finally{f.close();}
 });

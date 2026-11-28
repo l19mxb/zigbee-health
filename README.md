@@ -119,9 +119,13 @@ room devices share one incident using the highest fresh humidity reading.
 Unassigned sensors are monitored individually until assigned to rooms.
 
 The existing health fault persistence and recovery timing apply (initially
-120 and 60 seconds). A warning that becomes an alert escalates its existing
-incident and can send one new alert. Repeated readings do not repeat messages.
-Acknowledgements and shunts apply, and escalation requires fresh attention.
+120 and 60 seconds). Each room sends one alarm notification per email/browser
+channel and stays latched until processed in Health monitor. Severity can increase
+without resetting acknowledgement or sending another message. Recovery and later
+humidity rises reuse the same unprocessed incident, with no recovery messages.
+When humidity is restored, use **Process restored alarm** or **Process all restored**
+to clear the latch and allow the next sustained rise to notify. Acknowledgements
+and shunts apply; ending a shunt does not rearm a humidity latch.
 Alerts appear in **Health monitor** and use the existing enabled email relay
 and health browser subscriptions. Email delivery history identifies the room
 and measurement; SMTP acceptance does not prove receipt on a phone.
