@@ -3,6 +3,7 @@ import {request} from './api.jsx';
 import {Badge,Field,Icon,Pagination,date} from './ui.jsx';
 import {SortHead,useTable} from './tables.jsx';
 import {SecurityClearBypassDialog,SecurityCommandDialog,SecurityCycleBypassDialog,SecurityForm,SecurityRemoveDialog} from './security-forms.jsx';
+import SecurityDeviceLog from './security-device-log.jsx';
 import './security.css';
 
 const tabs=[['overview','Overview'],['zones','Zones'],['settings','Settings'],['schedules','Schedules'],['actions','Alert actions']];
@@ -140,12 +141,13 @@ export default function Security({permissions={},demo=false,onAccount,onKeypadBy
       </div>
       <SecurityAlarmStack state={safeState} areas={currentAreas} control={control&&!busy&&!error} onCommand={openCommand}
         onAcknowledgeAll={control?acknowledgeAll:undefined} acknowledgeError={acknowledgeError}/>
-      <RecentActivity state={safeState} areas={currentAreas}/>
+      <RecentActivity state={safeState} areas={currentAreas} onDeviceLog={()=>setDialog({type:'device-log'})}/>
     </>:tab==='zones'?<Zones state={safeState} manage={manage&&!busy&&!error} control={control&&!busy&&!error}
       canOpenKeypad={canOpenKeypad} onAdd={()=>openForm('zone')} onEdit={item=>openForm('zone',item)}
       onRemove={item=>setDialog({type:'remove',kind:'zone',item})} onBypass={openBypass}
     />:tab==='schedules'?<Schedules state={safeState} manage={manage&&!busy&&!error} onAdd={()=>openForm('schedule')} onEdit={item=>openForm('schedule',item)} onRemove={item=>setDialog({type:'remove',kind:'schedule',item})}/>:tab==='actions'?<AlertActions state={safeState} manage={manage&&!busy&&!error} onAdd={()=>openForm('action')} onEdit={item=>openForm('action',item)} onRemove={item=>setDialog({type:'remove',kind:'action',item})}/>:<SecuritySettings timeout={state.readingTimeoutMin} canChange={state.canChangeReadingTimeout===true} manage={manage} busy={busy} disconnected={!!error} onSave={save}/>}
     {demo?<p className="security-demo-note"><Icon name="flask" size={15}/>Simulation only. Security actions do not publish MQTT messages or send email.</p>:null}
+    {dialog?.type==='device-log'?<SecurityDeviceLog onClose={()=>setDialog(null)}/>:null}
     {dialog?.type==='form'?<SecurityForm key={dialog.kind+(dialog.item?.id||'new')} kind={dialog.kind} item={dialog.item} state={safeState} areaId={selected&&canConfigure(selected)?selected.id:areas.find(canConfigure)?.id} onClose={()=>setDialog(null)} onSave={save} onAccount={onAccount}/>:dialog?.type==='command'?<SecurityCommandDialog area={areas.find(area=>area.id===dialog.area.id)||dialog.area} action={dialog.action} zones={zonesForArea(zones,dialog.area.id)} onClose={()=>setDialog(null)} onSave={save}/>:dialog?.type==='clear-bypass'?<SecurityClearBypassDialog zone={dialog.item} onClose={()=>setDialog(null)} onSave={save}/>:dialog?.type==='cycle-bypass'?
       <SecurityCycleBypassDialog zone={dialog.item} choices={dialog.choices} availableIds={availableBypassIds}
         onClose={()=>setDialog(null)} onConfirm={confirmCycleBypass}/>
@@ -248,9 +250,9 @@ function SecurityAlarmStack({state,areas,control,onCommand,onAcknowledgeAll,ackn
   </section>;
 }
 
-function RecentActivity({state,areas}){
+function RecentActivity({state,areas,onDeviceLog}){
   const table=useTable(state.events.map(event=>({...event,order:-event.at,name:event.message,areaName:event.areaName||areas.get(event.areaId)?.name||'System',networkLabel:[event.message,event.actor,event.type].join(' ')})),'order');
-  return <section className="security-section security-activity" aria-label="Recent security activity"><PanelHeading title="Recent activity"/>{table.filtered.length?<><div className="table-scroll security-table"><table><thead><tr><SortHead column="at" table={table}>Time</SortHead><SortHead column="areaName" table={table}>Area</SortHead><th>Event</th><SortHead column="actor" table={table}>By</SortHead></tr></thead><tbody>{table.rows.map(event=><tr key={event.id}><td>{date(event.at,true)}</td><td>{event.areaName}</td><td>{event.message}</td><td>{event.actor||'System'}</td></tr>)}</tbody></table></div>{table.filtered.length>10?<Pagination total={table.filtered.length} {...table}/>:null}</>:<p className="security-table-empty">Area changes, zone alarms and schedule activity appear here.</p>}</section>;
+  return <section className="security-section security-activity" aria-label="Recent security activity"><PanelHeading title="Recent activity"><button type="button" aria-haspopup="dialog" onClick={onDeviceLog}>Device log</button></PanelHeading>{table.filtered.length?<><div className="table-scroll security-table"><table><thead><tr><SortHead column="at" table={table}>Time</SortHead><SortHead column="areaName" table={table}>Area</SortHead><th>Event</th><SortHead column="actor" table={table}>By</SortHead></tr></thead><tbody>{table.rows.map(event=><tr key={event.id}><td>{date(event.at,true)}</td><td>{event.areaName}</td><td>{event.message}</td><td>{event.actor||'System'}</td></tr>)}</tbody></table></div>{table.filtered.length>10?<Pagination total={table.filtered.length} {...table}/>:null}</>:<p className="security-table-empty">Area changes, zone alarms and schedule activity appear here.</p>}</section>;
 }
 
 function MembershipStatus({zone}){

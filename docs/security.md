@@ -238,6 +238,11 @@ Open **Keypad** for a touch panel. On a landscape tablet the area list occupies
 one third of the panel and the keypad occupies the remainder. On a phone the
 area list appears above the keypad. The clock uses the dashboard timezone.
 
+**Device log** opens a live list of recent readings and status changes from
+enabled security devices, including when the area is disarmed. Each row shows
+the device name, time in the dashboard timezone, and status. The list starts
+fresh when the service restarts. The same log is under **Security → Recent activity**.
+
 Each area has three independent indicators. The green Ready LED is steady
 when all enabled zones are closed or normal. The same green LED flashes
 and reads **Not ready** when any enabled zone is open, active, unknown or

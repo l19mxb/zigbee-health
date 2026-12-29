@@ -142,6 +142,57 @@ test('HTTP kiosk exemptions stay exact, gated and separate from the main authent
   }finally{server?.closeAllConnections();if(server)await new Promise(resolve=>server.close(resolve));f.close();}
 });
 
+test('kiosk device events are read-only and apply the current area scope before the result limit',async()=>{
+  const f=fixture();let server;
+  try{
+    server=createApp(f.health,{password,security:f.security,keypad:f.keypad,kiosk:f.kiosk});
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    const local='http://127.0.0.1:'+server.address().port,route='/api/kiosk/device-events';
+    const request=(suffix='',options)=>fetch(local+route+suffix,options);
+    assert.equal((await request()).status,403);
+    f.enable({origin:local,cidrs:['10.44.0.0/24']});
+    assert.equal((await request()).status,403);
+    f.enable({origin:local});
+    assert.equal((await request('',{headers:{'x-forwarded-for':'127.0.0.1'}})).status,403);
+    assert.equal((await request('',{headers:{origin:'https://other.fixture.test'}})).status,403);
+    assert.equal((await request('?areaIds='+f.areas[1].id)).status,403);
+    assert.equal((await request('/')).status,401);
+    assert.equal((await request('',{method:'POST'})).status,405);
+    f.advance(1000);
+    f.security.ingest('kiosk-device-0',{contact:false});
+    for(let index=0;index<110;index++){
+      f.advance(1000);
+      f.security.ingest('kiosk-device-1',{contact:index%2===1});
+    }
+    const changes=f.s.one('SELECT total_changes() n').n;
+    f.s.db.exec('PRAGMA query_only = ON');
+    const response=await request();
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    assert.equal(response.headers.has('Set-Cookie'),false);
+    const {timezone,events}=await response.json();
+    assert.equal(timezone,'UTC');
+    assert.deepEqual(events.map(({deviceName,status})=>({deviceName,status})),[
+      {deviceName:'Fixture contact 0',status:'Open'},
+      {deviceName:'Fixture contact 0',status:'Closed'}
+    ]);
+    for(const event of events)assert.deepEqual(Object.keys(event).sort(),['at','deviceName','id','status']);
+    assert.ok(events[0].at>events[1].at);
+    assert.equal(f.s.one('SELECT total_changes() n').n,changes);
+    assert.deepEqual(f.s.all('SELECT * FROM auth_sessions'),[]);
+    f.s.db.exec('PRAGMA query_only = OFF');
+    f.enable({origin:local,areaIds:[f.areas[2].id]});
+    const updated=await request();
+    assert.equal(updated.status,200);
+    assert.deepEqual((await updated.json()).events.map(event=>event.deviceName),['Fixture contact 2']);
+    f.kiosk.rates.clear();
+    for(let index=0;index<120;index++)f.kiosk.gate(requestShape({host:new URL(local).host}),{rate:true});
+    const limited=await request();
+    assert.equal(limited.status,429);
+    assert.equal(limited.headers.get('Retry-After'),'60');
+  }finally{server?.closeAllConnections();if(server)await new Promise(resolve=>server.close(resolve));f.close();}
+});
+
 test('HTTP command rechecks disabled settings, origin, CIDRs and scope after a streaming body before PIN or arm dispatch',async()=>{
   for(const change of ['disable','origin','cidrs','scope']){const f=fixture();let server;try{
     server=createApp(f.health,{password,security:f.security,keypad:f.keypad,kiosk:f.kiosk});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const port=server.address().port,local='http://127.0.0.1:'+port;f.enable({origin:local});let gated;const seen=new Promise(resolve=>gated=resolve),gate=f.kiosk.gate.bind(f.kiosk);f.kiosk.gate=(req,options)=>{const result=gate(req,options);if(options.rate)gated();return result;};

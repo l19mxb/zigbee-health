@@ -49,15 +49,17 @@ export function createApp(engine,{collectors=null,push=null,security=null,securi
       res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','same-origin');res.setHeader('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
       if(route==='/api/health')return json(res,200,{status:'ready',mode:engine.demo?'simulation':'live',mqttPublications:securityActions?.stats?.().mqttPublications||0});
       const kioskPage=['/kiosk','/kiosk/'].includes(route),kioskGet=req.method==='GET'&&route==='/api/kiosk/state',kioskPost=req.method==='POST'&&route==='/api/kiosk/command';
-      if(kioskPage||kioskGet||kioskPost){
-        if(req.url.split('?')[0]!==route)return json(res,403,{error:'Use the exact local kiosk address'});
+      const kioskDeviceEvents=route==='/api/kiosk/device-events';
+      if(kioskPage||kioskGet||kioskPost||kioskDeviceEvents){
+        if((kioskDeviceEvents?req.url:req.url.split('?')[0])!==route)return json(res,403,{error:'Use the exact local kiosk address'});
         const config=kiosk.gate(req,{post:kioskPost,rate:true});
-        if(kioskPage&&req.method!=='GET')return json(res,405,{error:'Method not allowed'});
+        if((kioskPage||kioskDeviceEvents)&&req.method!=='GET')return json(res,405,{error:'Method not allowed'});
         if(kioskPost){
           let size=0,parts=[];for await(const chunk of req){size+=chunk.length;if(size>4096)return json(res,413,{error:'Request is too large'});parts.push(chunk);}let input;try{input=JSON.parse(Buffer.concat(parts).toString());}catch{return json(res,400,{error:'Invalid JSON'});}
           const fresh=kiosk.gate(req,{post:true});return json(res,200,kiosk.command(input,fresh));
         }
         if(route==='/api/kiosk/state')return json(res,200,kiosk.state(config));
+        if(kioskDeviceEvents)return json(res,200,security.deviceEvents(kiosk.scope(config)));
         const file=path.join(dist,'index.html');if(!fs.existsSync(file))return json(res,503,{error:'Build the frontend first'});res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});return fs.createReadStream(file).pipe(res);
       }
       if(req.method!=='GET'&&req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)return json(res,403,{error:'Cross-origin changes are not allowed'});
@@ -107,6 +109,11 @@ export function createApp(engine,{collectors=null,push=null,security=null,securi
       const user=accounts.active()?sessions.current(token):previewUser,admin=user?.role==='admin',actor=user?.username;
       if(route.startsWith('/api/')&&!user)return json(res,401,{error:'Sign in to Zigbee Health'});
       const permissions=user?permissionsFor(user):null;
+      if(route==='/api/security/device-events'){
+        if(!permissions.viewSecurity)return json(res,403,{error:'Security access is required'});
+        if(req.method!=='GET')return json(res,405,{error:'Method not allowed'});
+        return json(res,200,security.deviceEvents());
+      }
       const deniedRead=req.method==='GET'&&((['/api/users','/api/users/keypad','/api/kiosk/settings'].includes(route)&&!admin)||(['/api/security','/api/keypad'].includes(route)&&!permissions.viewSecurity)||(route==='/api/network-log'&&!permissions.manageBrokers)||(['/api/report','/api/report.csv'].includes(route)&&!permissions.viewReports));
       const deniedWrite=req.method!=='GET'&&((adminChanges.has(route)&&!admin)||(routeFeatures.has(route)&&!hasPermission(user,routeFeatures.get(route)))||(!admin&&!routeFeatures.has(route)&&!personalChanges.has(route)));
       if(route.startsWith('/api/')&&(deniedRead||deniedWrite))return json(res,403,{error:'Your permissions do not permit this action'});

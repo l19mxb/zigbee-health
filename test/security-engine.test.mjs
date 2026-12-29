@@ -19,6 +19,100 @@ function fixture({demo=false,time=Date.UTC(2026,10,8,0,0,5),entryDelaySec=0,exit
 }
 function tickFor(f,ms){while(ms>0){const step=Math.min(10000,ms);f.advance(step);f.e.tick();ms-=step;}}
 
+test('the live device log records only fresh configured sensor statuses, including while disarmed',()=>{
+  const f=fixture();try{
+    f.s.saveDevice({id:'other',name:'Other sensor',networkId:'net',ieee:'0x0000000000000003',availability:'online',inventoryPresent:true});
+    f.report('other',{contact:true});
+    f.report('door',{contact:false},{retain:true});
+    f.report('door',{contact:false},{dup:true});
+    f.report('door',{contact:false},{at:f.now()-60001});
+    f.report('door',{contact:true,last_seen:'invalid'});
+    f.report('door',{contact:'invalid'});
+    f.report('door',{battery:13});
+    assert.deepEqual(f.e.deviceEvents(),{timezone:'UTC',events:[]});
+    f.report('door',{contact:true});
+    const closedAt=f.now();
+    f.advance(10);f.report('door',{contact:true,battery:8});
+    f.report('motion',{occupancy:false});
+    f.advance(10);f.report('motion',{occupancy:true});
+    f.s.saveDevice({...f.s.device('door'),name:'Renamed door'});
+    f.advance(10);f.report('door',{contact:false});
+    assert.deepEqual(f.e.deviceEvents().events,[
+      {id:4,at:f.now(),deviceName:'Renamed door',status:'Open'},
+      {id:3,at:f.now()-10,deviceName:'Living room motion',status:'Motion'},
+      {id:2,at:f.now()-20,deviceName:'Living room motion',status:'Clear'},
+      {id:1,at:closedAt,deviceName:'Front door',status:'Closed'},
+    ]);
+    assert.equal(f.e.area(f.area.id).mode,'disarmed');
+    assert.equal(f.e.activeIncidents().length,0);
+    f.e.saveZone({id:f.door.id,enabled:false});f.advance(1);f.report('door',{contact:true});
+    assert.equal(f.e.deviceEvents().events.length,4);
+    f.restart();
+    assert.deepEqual(f.e.deviceEvents().events,[]);
+    f.report('motion',{occupancy:true});
+    assert.equal(f.e.deviceEvents().events[0].status,'Motion');
+  }finally{f.close();}
+});
+
+test('the device log merges shared reports and applies historical area scope before its result limit',()=>{
+  const f=fixture();try{
+    const annex=f.e.saveArea({name:'Annex'}),garage=f.e.saveArea({name:'Garage'});
+    const annexZone=f.e.saveZone({areaId:annex.id,deviceId:'door',property:'contact',value:false});
+    f.report('door',{contact:true});
+    const [shared]=f.e.deviceEvents().events;
+    assert.deepEqual(f.e.deviceEvents([f.area.id]).events,[shared]);
+    assert.deepEqual(f.e.deviceEvents([annex.id]).events,[shared]);
+    assert.deepEqual(f.e.deviceEvents([annex.id,f.area.id]).events,[shared]);
+    assert.deepEqual(f.e.deviceEvents([]).events,[]);
+    f.e.saveZone({id:annexZone.id,areaIds:[garage.id]});
+    f.advance(1);f.report('door',{contact:false});
+    const [open]=f.e.deviceEvents([garage.id]).events;
+    assert.notEqual(open.id,shared.id);
+    assert.deepEqual(f.e.deviceEvents([annex.id]).events,[shared]);
+    for(let i=0;i<105;i++){f.advance(1);f.report('motion',{occupancy:!!(i%2)});}
+    assert.equal(f.e.deviceEvents().events.length,100);
+    assert.deepEqual(f.e.deviceEvents([garage.id]).events,[open]);
+    for(let i=0;i<2000;i++){f.advance(1);f.report('motion',{occupancy:!(i%2)});}
+    assert.deepEqual(f.e.deviceEvents([garage.id]).events,[]);
+  }finally{f.close();}
+});
+
+test('the device log reports repeated momentary activations without exposing raw values or replaying a sample',()=>{
+  const f=fixture({demo:true});try{
+    f.e.saveZone({id:f.motion.id,type:'24hour',property:'action',value:'custom_press'});
+    f.report('motion',{action:'other'});
+    f.report('motion',{action:'custom_press'},{retain:true});
+    f.report('motion',{action:'custom_press'},{dup:true});
+    f.report('motion',{action:'custom_press',last_seen:f.now()});
+    f.report('motion',{action:'custom_press',last_seen:f.now()});
+    f.advance(10);f.report('motion',{action:'custom_press',last_seen:f.now()});
+    f.report('motion',{action:'custom_press'});
+    const events=f.e.deviceEvents().events;
+    assert.deepEqual(events.map(({status})=>status),['Action detected','Action detected','Action detected']);
+    assert.ok(events.every(event=>event.deviceName==='Living room motion'));
+    assert.doesNotMatch(JSON.stringify(events),/custom_press/);
+    f.restart();
+    f.report('motion',{action:'custom_press',last_seen:f.now()});
+    assert.deepEqual(f.e.deviceEvents().events,[]);
+  }finally{f.close();}
+});
+
+test('a failed sensor transaction does not publish the associated live device event',()=>{
+  const f=fixture();try{
+    f.report('door',{contact:true});
+    const run=f.s.run;
+    f.s.run=function(sql,...args){
+      if(sql.startsWith('INSERT INTO security_readings'))throw Error('Fixture reading write failed');
+      return run.call(this,sql,...args);
+    };
+    assert.throws(()=>f.report('door',{contact:false}),/Fixture reading write failed/);
+    f.s.run=run;
+    assert.deepEqual(f.e.deviceEvents().events.map(({status})=>status),['Closed']);
+    f.report('door',{contact:false});
+    assert.deepEqual(f.e.deviceEvents().events.map(({status})=>status),['Open','Closed']);
+  }finally{f.close();}
+});
+
 test('security startup is additive, empty, and cannot bootstrap accounts or existing configuration',()=>{
   const s=new Store();s.set('custom',{unchanged:true});s.saveNetwork({id:'net',label:'Private broker',password:s.seal('fixture-secret')});
   const tables=s.all("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");const settings=s.all('SELECT * FROM settings');const networks=s.networks();

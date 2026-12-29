@@ -73,6 +73,27 @@ test('Security-only readers can inspect sanitized device candidates without heal
   }finally{await f.close();}
 });
 
+test('the device event log requires a current Security session and is read-only',async()=>{
+  const f=await fixture();
+  try{
+    const result={timezone:'UTC',events:[{id:1,at:Date.UTC(2026,10,9),deviceName:'Door contact',status:'Open'}]},calls=[];
+    f.security.deviceEvents=(...args)=>{calls.push(args);return result;};
+    const route='security/device-events',viewer=await f.create('health-viewer',['viewHealth']),reader=await f.create('security-reader',['viewSecurity']);
+    assert.equal((await f.request(route)).status,401);
+    assert.equal((await f.request(route,undefined,viewer.cookie)).status,403);
+    assert.equal((await f.request(route,{},reader.cookie)).status,405);
+    assert.equal(calls.length,0);
+    const reply=await f.request(route,undefined,reader.cookie);
+    assert.equal(reply.status,200);
+    assert.deepEqual(reply.body,result);
+    assert.deepEqual(calls,[[]]);
+    const user=(await f.request('users',undefined,f.admin.cookie)).body.users.find(user=>user.username==='security-reader');
+    assert.equal((await f.request('users/update',{id:user.id,enabled:false},f.admin.cookie)).status,200);
+    assert.equal((await f.request(route,undefined,reader.cookie)).status,401);
+    assert.equal(calls.length,1);
+  }finally{await f.close();}
+});
+
 test('view, control and configuration permissions are independently enforced and audit actors cannot be forged',async()=>{
   const f=await fixture();try{
     const reader=await f.create('security-reader',['viewSecurity']),controller=await f.create('security-controller',['controlSecurity']),manager=await f.create('security-manager',['manageSecurity']);

@@ -2,7 +2,7 @@ import React,{useEffect} from 'react';
 import Keypad from './keypad.jsx';
 import './kiosk.css';
 
-const routes=new Set(['kiosk/state','kiosk/command']);
+const routes=new Set(['kiosk/state','kiosk/command','kiosk/device-events']);
 async function kioskRequest(path,body,signal){
   if(!routes.has(path))throw Error('This request is unavailable on the local keypad.');
   const response=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',credentials:'omit',mode:'same-origin',cache:'no-store',headers:body===undefined?{}:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)}),signal});

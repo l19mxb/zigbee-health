@@ -2,6 +2,7 @@ import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {request} from './api.jsx';
 import {Icon,Modal} from './ui.jsx';
 import {ThemeControl} from './theme.jsx';
+import SecurityDeviceLog from './security-device-log.jsx';
 import {createKeypadAudio,keypadSoundKey,readKeypadSound,writeKeypadSound} from './keypad-audio.mjs';
 import './keypad.css';
 
@@ -274,7 +275,7 @@ export default function Keypad({onSecurity,initialBypass,kiosk=false,requestApi=
     finally{reviewFlight.current=false;setBusy(false);}
   }
   const closeDialog=()=>{if(!busy){if(dialog==='bypass-arm')discardReview();else{setDialog(null);if(dialog==='disarm-all')setPin('');}}};
-  return <div className="keypad-workspace" onPointerDownCapture={event=>{if(event.isTrusted)feedback('gesture',{pip:false});}} onClickCapture={buttonFeedback}><header className="keypad-header"><h1>Keypad</h1><div><div className="keypad-sound-control"><button type="button" data-keypad-sound-toggle aria-pressed={soundEnabled} aria-label={soundEnabled?'Mute keypad sound':'Enable keypad sound'} onClick={toggleSound}>{soundEnabled?'Sound on':'Sound off'}</button>{soundEnabled&&!soundStatus.unlocked?<small>{soundStatus.supported===false?'Audio unavailable':'Tap a key to enable'}</small>:null}</div><ThemeControl/><time dateTime={new Date(now).toISOString()} aria-live="off"><strong>{formats.time.format(now)}</strong><span>{formats.date.format(now)}</span></time></div></header>
+  return <div className="keypad-workspace" onPointerDownCapture={event=>{if(event.isTrusted)feedback('gesture',{pip:false});}} onClickCapture={buttonFeedback}><header className="keypad-header"><div className="keypad-heading"><h1>Keypad</h1>{state?<button type="button" aria-haspopup="dialog" disabled={busy||!!connectionError} onClick={()=>{setPin('');setDialog('device-log');}}>Device log</button>:null}</div><div><div className="keypad-sound-control"><button type="button" data-keypad-sound-toggle aria-pressed={soundEnabled} aria-label={soundEnabled?'Mute keypad sound':'Enable keypad sound'} onClick={toggleSound}>{soundEnabled?'Sound on':'Sound off'}</button>{soundEnabled&&!soundStatus.unlocked?<small>{soundStatus.supported===false?'Audio unavailable':'Tap a key to enable'}</small>:null}</div><ThemeControl/><time dateTime={new Date(now).toISOString()} aria-live="off"><strong>{formats.time.format(now)}</strong><span>{formats.date.format(now)}</span></time></div></header>
     {connectionError&&!kiosk?<div className="notice critical" role="alert"><strong>Keypad connection lost.</strong> Showing the last received state. Controls are unavailable until reconnection.<button onClick={refresh}>Reconnect</button></div>:null}
     {state?.message?<div className="notice" role="status">{state.message}</div>:null}
     {commandError?<div className="notice critical" role="alert">{commandError}</div>:null}{message?<div className="notice" role="status">{message}</div>:null}
@@ -317,6 +318,7 @@ export default function Keypad({onSecurity,initialBypass,kiosk=false,requestApi=
         {!kiosk&&!state.canArm?<p className="keypad-footnote">Security control access is required to arm.</p>:null}
       </section>
     </div>}
+    {dialog==='device-log'?<SecurityDeviceLog kiosk={kiosk} requestApi={requestApi} onClose={closeDialog}/>:null}
     {dialog==='bypass-arm'&&armReview?<ArmBypassReview review={armReview} now={now} busy={busy} onClose={closeDialog} onConfirm={confirmBypass}/>:dialog==='zones'?<Modal title="Not ready zones" wide onClose={closeDialog}><p className="keypad-zone-help">Enabled zones that are open or have trouble, including zones bypassed manually or in Home mode. Arming follows the existing area rules.</p><div className="table-scroll keypad-zone-table"><table><thead><tr><th>Zone</th><th>Area</th><th>Reason</th></tr></thead><tbody>{zones.map(item=><tr key={item.id}><td><strong>{item.name}</strong></td><td>{item.areaNames.join(', ')}</td><td>{item.reason}{item.contextNames.length?<span className="row-subtitle">{item.contextNames.join('; ')}</span>:null}</td></tr>)}</tbody></table></div><div className="form-actions"><button onClick={closeDialog}>Close</button></div></Modal>:dialog==='disarm-all'?<Modal title={kiosk?'Disarm all permitted kiosk areas':'Disarm all assigned areas'} onClose={closeDialog}><p>{kiosk?'Disarm every area permitted by both this kiosk and the entered PIN, including permitted areas not selected on this screen.':'Disarm every area assigned to the entered PIN, including areas not selected on this screen. The PIN owner must have security control access.'}</p><div className="form-actions"><button disabled={busy} onClick={closeDialog}>Cancel</button><button className="primary" disabled={!mayDisarm} onClick={()=>void command('disarm',true)}>{kiosk?'Disarm all permitted':'Disarm all assigned'}</button></div></Modal>:null}
   </div>;
 }

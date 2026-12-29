@@ -1,0 +1,8 @@
+.security-device-log-timezone{margin:0 0 12px}
+.security-device-log-table{max-height:55dvh;overflow:auto}
+.security-device-log-table table{width:100%;min-width:0;table-layout:fixed}
+.security-device-log-table th,.security-device-log-table td{padding:9px 8px;vertical-align:top;overflow-wrap:anywhere}
+.security-device-log-table th{position:sticky;top:0;background:var(--surface)}
+.security-device-log-table th:nth-child(2){width:40%}
+.security-device-log-table th:nth-child(3){width:23%}
+.security-device-log-table time{font-variant-numeric:tabular-nums}

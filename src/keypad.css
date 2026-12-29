@@ -11,8 +11,9 @@
     min-height:0;
     padding:0 0 8px;
   }
-  .keypad-header h1{grid-area:1/1;font-size:26px;line-height:1.1}
+  .keypad-header h1{font-size:26px;line-height:1.1}
   .keypad-header>div{display:contents}
+  .keypad-header>.keypad-heading{display:flex;grid-area:1/1;gap:8px}
   .keypad-header time{grid-area:1/2;gap:0}
   .keypad-header time strong{font-size:21px;line-height:1.05}
   .keypad-header time span{font-size:10px;line-height:1.3}
@@ -106,7 +107,9 @@
 }
 
 .keypad-sound-control{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:110px}.keypad-sound-control>button{min-height:32px;padding:5px 11px;font-size:11px}.keypad-sound-control>small{display:block;min-height:12px;font-size:9px;line-height:12px;white-space:nowrap;color:var(--muted)}
+.keypad-heading button{min-height:44px;white-space:nowrap}
 @media(max-width:600px){
+  .keypad-heading button{padding:4px 7px;font-size:11px}
   .keypad-sound-control{flex-direction:row;align-items:center;min-width:0;gap:6px}
   .keypad-sound-control>button{flex:none;min-height:44px;font-size:11px;padding:4px 8px}
   .keypad-sound-control>small{font-size:10px;line-height:1.25;white-space:normal}

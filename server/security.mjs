@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {pushAccountActive,securityPushRecipients} from './accounts.mjs';
 
 const DAY=86400000,MINUTE=60000,MAX_PROPERTIES=128;
+const DEVICE_EVENT_LIMIT=100,DEVICE_EVENT_BUFFER_LIMIT=2000;
 const READING_TIMEOUT_KEY='securityReadingTimeoutMin',DEFAULT_READING_TIMEOUT=10080,MAX_READING_TIMEOUT=43200;
 const MODES=['disarmed','away','home'];
 const OPERATORS=['eq','ne','gt','gte','lt','lte'];
@@ -24,12 +25,21 @@ const object=(input,keys)=>{requireValue(input&&typeof input==='object'&&!Array.
 const compare=(value,operator,target)=>operator==='eq'?value===target:operator==='ne'?value!==target:typeof value==='number'&&typeof target==='number'&&(operator==='gt'?value>target:operator==='gte'?value>=target:operator==='lt'?value<target:value<=target);
 const sensorProperty=(payload,path)=>{let value=payload;for(const key of path.split('.')){if(!value||typeof value!=='object'||!own(value,key))return {present:false};value=value[key];}return {present:true,value};};
 
+function deviceEventStatus(property,value,active){
+  if(property==='contact'&&typeof value==='boolean')return value?'Closed':'Open';
+  if(['occupancy','motion'].includes(property)&&typeof value==='boolean')return value?'Motion':'Clear';
+  return active?'Active':'Normal';
+}
+
 export const defaultSecurityPayload=JSON.stringify({event:'{{event}}',area:'{{area}}',zone:'{{zone}}',device:'{{device}}',timestamp:'{{timestamp}}',incidentId:'{{incidentId}}'});
 export class SecuritySettingsConflict extends Error {}
 export class SecurityCycleConflict extends Error {}
 
 /** Independent residential security state. No network or device command is sent here. */
 export class SecurityEngine {
+  #deviceEventHistory=[];
+  #deviceEventStates=new Map();
+  #deviceEventSequence=0;
   constructor(store,{demo=false,clock,now,timezone:zone=process.env.TZ||'UTC'}={}){
     this.s=store;this.demo=demo;this.clock=clock||now||(()=>Date.now());this.timezone=timezone(zone);
     this.readings=new Map();this.edges=new Map();this.lastMinute=Math.floor(this.now()/MINUTE);this.lastTickAt=this.now();this.lastPrune=this.now();this.delivering=false;
@@ -126,6 +136,7 @@ export class SecurityEngine {
     const area=this.requireArea(id);this.editable(area);requireValue(!this.activeIncidents(id).length,'Reset this area’s alarm memory before removing it');
     const linked=this.zones().filter(zone=>this.zoneInArea(zone,id));for(const zone of linked){this.editableZone(zone);requireValue(!this.s.one('SELECT id FROM security_incidents WHERE zone_id=? AND reset_at IS NULL',zone.id),'Reset shared zone alarm memory before changing its area memberships');}
     this.s.transaction(()=>{this.#pinReadingTimeoutBeforeRemoval(linked.filter(zone=>zone.areaIds.length===1));this.event('area_removed',area.name+' removed; its audit history is retained',{areaId:id,actor});for(const zone of linked){const areaIds=zone.areaIds.filter(member=>member!==id);this.s.run('DELETE FROM security_zone_areas WHERE zone_id=? AND area_id=?',zone.id,id);if(areaIds.length){const next={...zone,areaId:areaIds[0],areaIds};this.s.run('UPDATE security_zones SET area_id=?,json=? WHERE id=?',next.areaId,JSON.stringify(next),zone.id);}else{this.s.run('DELETE FROM security_zones WHERE id=?',zone.id);this.edges.delete(zone.id);}}for(const table of ['security_schedules','security_actions'])this.s.run('DELETE FROM '+table+' WHERE area_id=?',id);this._suppressArea(id,'Area removed');this.s.run('DELETE FROM security_areas WHERE id=?',id);});
+    for(const zone of linked)if(zone.areaIds.length===1)this.#deviceEventStates.delete(zone.id);
   }
   saveZone(input,actor='System'){
     const body=object(input,['id','areaId','areaIds','deviceId','name','property','operator','value','type','homeBypass','silent','enabled','freshnessMin']);
@@ -156,11 +167,15 @@ export class SecurityEngine {
     requireValue(this.zones().every(z=>z.id===zone.id||!z.areaIds.some(id=>areaIds.includes(id))||z.deviceId!==device.id||z.property!==zone.property),'This device property is already a zone in a selected area');
     requireValue(new Set([...this.zones().filter(z=>z.deviceId===device.id&&z.id!==zone.id).map(z=>z.property),zone.property]).size<=MAX_PROPERTIES,'At most 128 detector properties can be configured per device');
     requireValue(old||this.zones().length<1024,'At most 1024 security zones are supported');
-    this.s.transaction(()=>{this.s.run('INSERT INTO security_zones VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET area_id=excluded.area_id,device_id=excluded.device_id,json=excluded.json',zone.id,zone.areaId,zone.deviceId,JSON.stringify(zone));this.s.run('DELETE FROM security_zone_areas WHERE zone_id=?',zone.id);for(const id of areaIds)this.s.run('INSERT INTO security_zone_areas VALUES(?,?)',zone.id,id);for(const id of new Set([...(old?.areaIds||[]),...areaIds]))this.event(old?'zone_updated':'zone_created',zone.name+(old?' configuration updated':' added')+'; areas: '+areas.map(member=>member.name).join(', '),{areaId:id,zoneId:zone.id,actor});});this.edges.delete(zone.id);return this.zoneState(zone);
+    this.s.transaction(()=>{this.s.run('INSERT INTO security_zones VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET area_id=excluded.area_id,device_id=excluded.device_id,json=excluded.json',zone.id,zone.areaId,zone.deviceId,JSON.stringify(zone));this.s.run('DELETE FROM security_zone_areas WHERE zone_id=?',zone.id);for(const id of areaIds)this.s.run('INSERT INTO security_zone_areas VALUES(?,?)',zone.id,id);for(const id of new Set([...(old?.areaIds||[]),...areaIds]))this.event(old?'zone_updated':'zone_created',zone.name+(old?' configuration updated':' added')+'; areas: '+areas.map(member=>member.name).join(', '),{areaId:id,zoneId:zone.id,actor});});
+    this.edges.delete(zone.id);
+    if(old&&(membershipChanged||['deviceId','property','operator','value','type','enabled'].some(key=>old[key]!==zone[key])))this.#deviceEventStates.delete(zone.id);
+    return this.zoneState(zone);
   }
   removeZone(id,actor='System'){
     const zone=this.zone(id);requireValue(zone,'Security zone not found');this.editableZone(zone);requireValue(!this.s.one('SELECT id FROM security_incidents WHERE zone_id=? AND reset_at IS NULL',id),'Reset this zone’s alarm memory before removing it');
     this.s.transaction(()=>{this.#pinReadingTimeoutBeforeRemoval([zone]);this.s.run('DELETE FROM security_zone_areas WHERE zone_id=?',id);this.s.run('DELETE FROM security_zones WHERE id=?',id);for(const areaId of zone.areaIds)this.event('zone_removed',zone.name+' removed from all areas; its audit history is retained',{areaId,zoneId:id,actor});});this.edges.delete(id);
+    this.#deviceEventStates.delete(id);
   }
   saveSchedule(input,actor='System'){
     const body=object(input,['id','name','areaId','days','time','timezone','mode','enabled']);
@@ -379,6 +394,25 @@ export class SecurityEngine {
     if(typeof raw!=='string'||raw.length>100000)return {values:[]};
     try{const history=JSON.parse(raw);if(!history||!Array.isArray(history.values))return {values:[]};const values=[];for(const pair of history.values.slice(0,MAX_PROPERTIES)){if(!Array.isArray(pair)||pair.length!==2||!pair[1]||!Number.isFinite(pair[1].at)||!scalar(pair[1].value))continue;try{property(pair[0]);values.push(pair);}catch{}}return {values,epoch:Number.isFinite(history.epoch)?history.epoch:null,sampleAt:Number.isFinite(history.sampleAt)?history.sampleAt:null};}catch{return {values:[]};}
   }
+  #noteDeviceEvent({events,states},zone,status,{momentary=false,sampleAt=null}={}){
+    const previous=this.#deviceEventStates.get(zone.id);
+    const repeat=momentary
+      ?sampleAt!==null&&previous?.sampleAt===sampleAt
+      :previous?.status===status;
+    if(repeat)return;
+    states.set(zone.id,{status,sampleAt:sampleAt??previous?.sampleAt??null});
+    const key=zone.property+'\0'+status;
+    if(!events.has(key))events.set(key,{status,areaIds:new Set()});
+    for(const id of zone.areaIds)events.get(key).areaIds.add(id);
+  }
+  #recordDeviceEvents({events,states},deviceName,at){
+    for(const [id,state] of states)this.#deviceEventStates.set(id,state);
+    for(const {status,areaIds} of events.values()){
+      this.#deviceEventHistory.push({id:++this.#deviceEventSequence,at,deviceName,status,areaIds:[...areaIds]});
+    }
+    const overflow=this.#deviceEventHistory.length-DEVICE_EVENT_BUFFER_LIMIT;
+    if(overflow>0)this.#deviceEventHistory.splice(0,overflow);
+  }
   ingest(deviceId,payload,{retain=false,at=this.now(),dup=false}={}){
     if(retain||dup||!payload||typeof payload!=='object'||Array.isArray(payload)||!Number.isFinite(at)||at>this.now()+1000||at<this.now()-MINUTE)return;
     const d=this.s.device(deviceId),{network,available}=this._source(d);if(!available||at<(network.connectedAt||0))return;
@@ -395,7 +429,7 @@ export class SecurityEngine {
     const deviceZones=this.zones().filter(zone=>zone.deviceId===deviceId&&zone.enabled);
     for(const zone of deviceZones){const current=sensorProperty(payload,zone.property);if(current.present){const previous=record.values.get(zone.property);if(!previous||at>=previous.at){record.values.set(zone.property,{value:scalar(current.value)?current.value:null,...readingTimes});reported.add(zone.property);}}}
     record.values=this._boundProperties(deviceId,record.values);
-    const nextEdges=new Map();
+    const nextEdges=new Map(),deviceReport={events:new Map(),states:new Map()};
     this.readings.set(deviceId,record);
     try{
       this.s.transaction(()=>{
@@ -408,6 +442,7 @@ export class SecurityEngine {
           nextEdges.set(zone.id,{epoch,active:view.active,at});
           if(!momentary&&view.active===false)this.s.run('UPDATE security_incidents SET restored_at=coalesce(restored_at,?) WHERE zone_id=? AND reset_at IS NULL',at,zone.id);
           if(!view.known)continue;
+          if(!momentary)this.#noteDeviceEvent(deviceReport,zone,deviceEventStatus(zone.property,reading.value,view.active));
           if(alwaysActive(zone)){
             const baseline=previous?.epoch===epoch?previous:
               history.epoch===epoch&&persisted&&typeof persisted.value===typeof zone.value?
@@ -416,6 +451,7 @@ export class SecurityEngine {
               view.active===true&&baseline?.active===false&&baseline.at>=epoch&&at>=baseline.at&&at-baseline.at<=readingTimeoutMin*MINUTE;
             if(!activated)continue;
             if(momentary&&sampleAt!==null&&this.s.one("SELECT 1 FROM security_incidents WHERE zone_id=? AND json_extract(json,'$.sourceSampleAt')=? LIMIT 1",zone.id,sampleAt))continue;
+            if(momentary)this.#noteDeviceEvent(deviceReport,zone,'Action detected',{momentary,sampleAt});
             const activation={id:uid(),momentary,sourceSampleAt:sampleAt};
             for(const areaId of zone.areaIds){
               const area=this.area(areaId);
@@ -447,6 +483,8 @@ export class SecurityEngine {
       throw error;
     }
     for(const [zoneId,edge] of nextEdges)this.edges.set(zoneId,edge);
+    // Publish events only after the sensor report commits successfully.
+    this.#recordDeviceEvents(deviceReport,d.name,at);
     // Bound unrelated-device discovery memory to the same inventory ceiling as collection.
     if(this.readings.size>4096)this.readings.delete(this.readings.keys().next().value);
   }
@@ -541,6 +579,13 @@ export class SecurityEngine {
   async deliver(send){
     if(this.delivering||this.demo)return;this.delivering=true;
     try{for(const queued of this.queuedActions()){const job=this.claimAction(queued.id);if(!job)continue;try{const result=await send(job.action,job.context,job);this.finishAction(job.id,result?.status==='suppressed'?'suppressed':'accepted');}catch{this.finishAction(job.id,'uncertain');}}}finally{this.delivering=false;}
+  }
+  deviceEvents(areaIds=null){
+    const scope=areaIds===null?null:new Set(Array.isArray(areaIds)?areaIds:[]);
+    const events=this.#deviceEventHistory.filter(row=>!scope||row.areaIds.some(id=>scope.has(id)))
+      .sort((a,b)=>b.at-a.at||b.id-a.id).slice(0,DEVICE_EVENT_LIMIT)
+      .map(({id,at,deviceName,status})=>({id,at,deviceName,status}));
+    return {timezone:this.timezone,events};
   }
   prune(){
     const days=this.s.get('thresholds')?.retentionDays||90,cutoff=this.now()-days*DAY;

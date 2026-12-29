@@ -13,6 +13,9 @@ when acknowledged or reset.
 Touch the keypad once after opening it to allow audio; the tablet's volume and
 output settings still apply. Sound does not replay old events after reconnection.
 
+**Device log** shows the device name, time and status for recent security
+device events in the areas permitted on this kiosk. It refreshes while open.
+
 **Arm away** does not require a PIN. Existing zone readiness checks still apply.
 An administrator can enable **Allow bypass and arm** to make **Bypass** and
 **Force Arm** available. **Bypass** selects one blocking zone for the next arm.
